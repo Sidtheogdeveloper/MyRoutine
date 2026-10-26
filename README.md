@@ -2,6 +2,8 @@
 
 **Train. Track. Level up.**
 
+**Flutter version:** The Android/iOS conversion is in [`flutter_app/`](flutter_app/). See [Flutter migration and build instructions](FLUTTER_MIGRATION.md). The text below documents the preserved original Java app.
+
 MyRoutine is a native Android workout tracker for logging gym sessions, planning a weekly split, following strength progress, and earning rewards for consistency. It works offline and uses a dark charcoal interface with lime, purple, and orange accents.
 
 The current app is written in **Java**, uses **Material components** for its interface, and stores workouts in **Room / SQLite**. It includes **397 bundled exercises** and five main destinations: **Home, Train, Progress, Quests, and You**.
