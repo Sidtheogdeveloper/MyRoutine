@@ -14,7 +14,7 @@ void main() {
     await tester.pumpWidget(RoutineApp(store: MemoryStore()));
     expect(find.text('Create your athlete profile'), findsOneWidget);
   });
-  testWidgets('Profile opens five tabs with empty real data', (tester) async {
+  testWidgets('Profile opens six tabs with empty real data', (tester) async {
     final store = MemoryStore();
     store.data['profile'] = {
       'name': 'Sam',
@@ -25,12 +25,22 @@ void main() {
     };
     await tester.pumpWidget(RoutineApp(store: store));
     expect(find.text('Hey, Sam.'), findsOneWidget);
-    for (final tab in ['Home', 'Train', 'Progress', 'Quests', 'You']) {
+    for (final tab in [
+      'Home',
+      'Train',
+      'Cardio',
+      'Progress',
+      'Quests',
+      'You',
+    ]) {
       expect(find.text(tab), findsOneWidget);
     }
     await tester.tap(find.text('Train'));
     await tester.pumpAndSettle();
     expect(find.text('Train with intent.'), findsOneWidget);
+    await tester.tap(find.text('Cardio'));
+    await tester.pumpAndSettle();
+    expect(find.text('Go a little further.'), findsOneWidget);
     await tester.tap(find.text('Progress'));
     await tester.pumpAndSettle();
     expect(find.text('Your work adds up.'), findsOneWidget);

@@ -6,6 +6,7 @@ import 'models.dart';
 import 'store.dart';
 import 'theme.dart';
 import 'entry_options.dart';
+import 'duration_fields.dart';
 
 class WorkoutExerciseCard extends StatelessWidget {
   final Json entry;
@@ -33,8 +34,8 @@ class WorkoutExerciseCard extends StatelessWidget {
     final history = previous == null ? <Json>[] : rows(previous['sets']);
     final done = sets.where((s) => s['complete'] == true).length;
     final fields = switch (mode) {
-      'Timed' => [('seconds', 'SEC')],
-      'Cardio' => [('seconds', 'SEC'), ('distance', 'KM')],
+      'Timed' => [('seconds', 'MIN:SEC')],
+      'Cardio' => [('seconds', 'MIN:SEC'), ('distance', 'KM')],
       'Assisted' => [
         ('assistance', 'ASSIST ${store.unit.toUpperCase()}'),
         ('reps', 'REPS'),
@@ -235,59 +236,67 @@ class WorkoutExerciseCard extends StatelessWidget {
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 4,
                                     ),
-                                    child: CompactValue(
-                                      key: ValueKey('${field.$1}-$mode'),
-                                      label:
-                                          'Set ${index + 1} ${field.$2.toLowerCase()}',
-                                      value:
-                                          field.$1 == 'weight' ||
-                                              field.$1 == 'assistance'
-                                          ? store.displayWeight(
-                                              number(set[field.$1]),
-                                            )
-                                          : number(set[field.$1]),
-                                      decimal: [
-                                        'weight',
-                                        'assistance',
-                                        'distance',
-                                      ].contains(field.$1),
-                                      completed: completed,
-                                      validate: (value) {
-                                        final stored =
-                                            [
+                                    child: field.$1 == 'seconds'
+                                        ? DurationValue(
+                                            set: set,
+                                            label:
+                                                '${entry['name']} · Set ${index + 1}',
+                                            changed: changed,
+                                            timer: mode == 'Timed',
+                                          )
+                                        : CompactValue(
+                                            key: ValueKey('${field.$1}-$mode'),
+                                            label:
+                                                'Set ${index + 1} ${field.$2.toLowerCase()}',
+                                            value:
+                                                field.$1 == 'weight' ||
+                                                    field.$1 == 'assistance'
+                                                ? store.displayWeight(
+                                                    number(set[field.$1]),
+                                                  )
+                                                : number(set[field.$1]),
+                                            decimal: [
                                               'weight',
                                               'assistance',
-                                            ].contains(field.$1)
-                                            ? store.storedWeight(value)
-                                            : value;
-                                        final minimum = field.$1 == 'reps'
-                                                ? 1
-                                                : 0,
-                                            maximum =
-                                                field.$1 == 'reps' ||
-                                                    field.$1 == 'distance'
-                                                ? 1000
-                                                : field.$1 == 'seconds'
-                                                ? 86400
-                                                : 10000;
-                                        return stored < minimum ||
-                                                stored > maximum
-                                            ? 'Invalid'
-                                            : null;
-                                      },
-                                      onChanged: (value) {
-                                        set[field.$1] =
-                                            [
-                                              'weight',
-                                              'assistance',
-                                            ].contains(field.$1)
-                                            ? store.storedWeight(value)
-                                            : field.$1 == 'distance'
-                                            ? value
-                                            : value.toInt();
-                                        changed();
-                                      },
-                                    ),
+                                              'distance',
+                                            ].contains(field.$1),
+                                            completed: completed,
+                                            validate: (value) {
+                                              final stored =
+                                                  [
+                                                    'weight',
+                                                    'assistance',
+                                                  ].contains(field.$1)
+                                                  ? store.storedWeight(value)
+                                                  : value;
+                                              final minimum = field.$1 == 'reps'
+                                                      ? 1
+                                                      : 0,
+                                                  maximum =
+                                                      field.$1 == 'reps' ||
+                                                          field.$1 == 'distance'
+                                                      ? 1000
+                                                      : field.$1 == 'seconds'
+                                                      ? 86400
+                                                      : 10000;
+                                              return stored < minimum ||
+                                                      stored > maximum
+                                                  ? 'Invalid'
+                                                  : null;
+                                            },
+                                            onChanged: (value) {
+                                              set[field.$1] =
+                                                  [
+                                                    'weight',
+                                                    'assistance',
+                                                  ].contains(field.$1)
+                                                  ? store.storedWeight(value)
+                                                  : field.$1 == 'distance'
+                                                  ? value
+                                                  : value.toInt();
+                                              changed();
+                                            },
+                                          ),
                                   ),
                                 ),
                               SizedBox(
@@ -297,7 +306,13 @@ class WorkoutExerciseCard extends StatelessWidget {
                                   tooltip: completed
                                       ? 'Uncheck set ${index + 1}'
                                       : 'Complete set ${index + 1}',
-                                  onPressed: () => complete(index),
+                                  onPressed: () {
+                                    if (mode == 'Timed') {
+                                      stopHold(set);
+                                      changed();
+                                    }
+                                    complete(index);
+                                  },
                                   icon: AnimatedContainer(
                                     duration: const Duration(milliseconds: 160),
                                     width: 32,

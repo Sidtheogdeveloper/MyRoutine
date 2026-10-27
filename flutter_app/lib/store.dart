@@ -8,6 +8,9 @@ import 'package:csv/csv.dart';
 
 import 'models.dart';
 import 'backup_validation.dart';
+import 'cardio_data.dart';
+import 'training_features.dart';
+import 'duration_fields.dart';
 
 class RoutineStore extends ChangeNotifier {
   RoutineStore({this.databasePath, this.legacyReader});
@@ -32,10 +35,51 @@ class RoutineStore extends ChangeNotifier {
     'draft': null,
     'templates': [],
     'progression': {},
+    'cardioDraft': null,
+    'reminders': [],
+    'cardioPreferences': {},
   };
   List<Json> exercises = [];
   Future<void> _writes = Future.value();
   String? migrationWarning;
+  String? reminderWarning;
+  Future<void> syncReminders() async {
+    if (!Platform.isAndroid && !Platform.isIOS) return;
+    try {
+      await channel.invokeMethod('reminders', {
+        'json': jsonEncode(data['reminders'] ?? []),
+      });
+      reminderWarning = null;
+    } catch (e) {
+      reminderWarning = 'Reminders could not be scheduled: $e';
+    }
+  }
+
+  Future<void> saveReminders(List<Json> values) async {
+    validateTrainingSettings({'reminders': values});
+    if (Platform.isAndroid || Platform.isIOS) {
+      if (values.any((r) => r['enabled'] == true)) {
+        final allowed = await channel.invokeMethod<bool>('cardioNotifications');
+        if (allowed != true) {
+          throw StateError(
+            'Allow notifications in your device settings to enable reminders.',
+          );
+        }
+      }
+      await channel.invokeMethod('reminders', {'json': jsonEncode(values)});
+    }
+    final previous = data['reminders'];
+    try {
+      await update('reminders', values);
+      reminderWarning = null;
+    } catch (_) {
+      data['reminders'] = previous;
+      await syncReminders();
+      notifyListeners();
+      rethrow;
+    }
+  }
+
   List<Json> get workouts =>
       rows(data['workouts'])
         ..sort((a, b) => integer(b['date']).compareTo(integer(a['date'])));
@@ -118,6 +162,7 @@ class RoutineStore extends ChangeNotifier {
     }
     await reconcileRest();
     await save();
+    await syncReminders();
   }
 
   void _importLegacy(Json old) {
@@ -340,6 +385,14 @@ class RoutineStore extends ChangeNotifier {
       1000;
   Future<Json> finish(Json session) async {
     final w = copyJson(session);
+    for (final e in rows(w['entries'])) {
+      for (final s in (e['sets'] as List)) {
+        if (integer(s['holdStartedAt']) > 0 ||
+            integer(s['holdElapsedMillis']) > 0) {
+          stopHold(s);
+        }
+      }
+    }
     w['entries'] = rows(w['entries'])
         .map(
           (e) => {
@@ -413,6 +466,56 @@ class RoutineStore extends ChangeNotifier {
     return saved;
   }
 
+  Future<Json> finishCardio(Json track) async {
+    validateCardio(track);
+    final seconds = integer(track['elapsedMillis']) ~/ 1000;
+    if (seconds < 1) {
+      throw const FormatException('Record at least one second before saving.');
+    }
+    final index = cardioActivities.indexOf(track['activity']);
+    final entry = <String, dynamic>{
+      'id': 900000001 + index,
+      'name': track['activity'],
+      'type': 'Cardio',
+      'mode': 'Cardio',
+      'muscle': 'Cardio',
+      'equipment': 'Outdoors',
+      'sets': [
+        {
+          ...newSet(reps: 0),
+          'complete': true,
+          'seconds': seconds,
+          'distance': number(track['distanceMeters']) / 1000,
+        },
+      ],
+    };
+    validateEntries([entry], saved: true);
+    final workout = <String, dynamic>{
+      'id': DateTime.now().microsecondsSinceEpoch,
+      'name': '${track['activity']} · GPS',
+      'notes': '',
+      'date': integer(track['startedAt']),
+      'duration': seconds,
+      'entries': [entry],
+      'cardio': copyJson(track),
+      'profileWeight': number(profile?['weightKg'], 70),
+    };
+    workout['calories'] = workoutCalories(
+      workout,
+      number(workout['profileWeight']),
+    );
+    final previous = copyJson(data);
+    (data['workouts'] as List).add(workout);
+    data['cardioDraft'] = null;
+    try {
+      await save();
+    } catch (_) {
+      data = previous;
+      rethrow;
+    }
+    return workout;
+  }
+
   Future<void> deleteWorkout(Json workout) async {
     final previous = copyJson(data);
     (data['workouts'] as List).removeWhere((w) => w['id'] == workout['id']);
@@ -438,7 +541,14 @@ class RoutineStore extends ChangeNotifier {
           ...copyJson(e),
           'bodyweight': number(profile?['weightKg'], 70),
           'sets': rows(e['sets'])
-              .map((set) => {...set, 'complete': false})
+              .map(
+                (set) => {
+                  ...set,
+                  'complete': false,
+                  'holdStartedAt': 0,
+                  'holdElapsedMillis': 0,
+                },
+              )
               .toList(),
         },
       )
@@ -488,6 +598,11 @@ class RoutineStore extends ChangeNotifier {
     'data': {...data, 'catalog': catalog},
   });
   Future<void> restore(String text) async {
+    if (data['cardioDraft'] != null) {
+      throw StateError(
+        'Finish or discard your cardio session before restoring a backup.',
+      );
+    }
     final root = jsonDecode(text);
     if (root is! Map ||
         root['format'] != 'myroutine' ||
@@ -531,6 +646,9 @@ class RoutineStore extends ChangeNotifier {
       ...incoming,
       'templates': incoming['templates'] ?? [],
       'progression': incoming['progression'] ?? {},
+      'cardioDraft': incoming['cardioDraft'],
+      'reminders': incoming['reminders'] ?? [],
+      'cardioPreferences': incoming['cardioPreferences'] ?? {},
     };
     try {
       await save();
@@ -539,6 +657,7 @@ class RoutineStore extends ChangeNotifier {
       rethrow;
     }
     notifyListeners();
+    await syncReminders();
     try {
       await cancelRest();
     } on PlatformException {

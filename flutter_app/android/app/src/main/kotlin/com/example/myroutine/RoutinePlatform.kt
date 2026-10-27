@@ -15,6 +15,23 @@ class RoutinePlatform(private val activity: MainActivity, private val engine: Fl
         MethodChannel(engine.dartExecutor.binaryMessenger, "com.example.myroutine/platform").setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
+                    "openMapCopyright" -> {
+                        activity.startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://www.openstreetmap.org/copyright")))
+                        result.success(null)
+                    }
+                    "speak" -> activity.trainingSpeech.speak(call.argument<String>("text") ?: "",result)
+                    "stopSpeech" -> { activity.trainingSpeech.stop(); result.success(null) }
+                    "reminders" -> { ReminderControls.save(activity,call.argument<String>("json") ?: "[]"); result.success(null) }
+                    "reminderState" -> result.success(ReminderControls.rows(activity).toString())
+                    "cardioNotifications" -> {
+                        if (Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            if(activity.cardioPermissionResult!=null){result.error("permission_busy","A notification permission request is already open.",null)}
+                            else {
+                                activity.cardioPermissionResult=result
+                                activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),43)
+                            }
+                        } else result.success(true)
+                    }
                     "legacyData" -> result.success(legacyData())
                     "rest" -> {
                         if (Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {

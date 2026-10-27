@@ -131,7 +131,13 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(
         find.byType(TextFormField),
-        findsNWidgets(mode == 'Timed' ? 3 : 6),
+        findsNWidgets(
+          mode == 'Timed'
+              ? 0
+              : mode == 'Cardio'
+              ? 3
+              : 6,
+        ),
       );
       await tester.pumpWidget(const SizedBox());
     }

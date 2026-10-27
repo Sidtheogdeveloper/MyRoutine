@@ -1,6 +1,6 @@
 # Build MyRoutine for iPhone
 
-This is source for MyRoutine 2.2.1, not a compiled IPA. The shared Flutter code has been tested on Windows/Android. The Swift integration has not yet been compiled or verified with Xcode.
+This is source for MyRoutine 2.4.1, not a compiled IPA. The shared Flutter code has been tested on Windows/Android. The Swift integration, iOS background GPS/audio, training reminders and map attribution link have not yet been compiled or verified with Xcode.
 
 1. On a Mac, install Xcode with its iOS platform tools and Flutter (the project was tested with Flutter 3.47.7 / Dart 3.13.5). Install CocoaPods if requested for native plugin dependencies.
 2. In the extracted project directory run `flutter pub get`, `flutter analyze`, and `flutter test`.

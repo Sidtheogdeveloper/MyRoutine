@@ -12,6 +12,9 @@ import 'theme.dart';
 import 'workout.dart';
 import 'planning.dart';
 import 'templates.dart';
+import 'cardio.dart';
+import 'cardio_tracker.dart';
+import 'feature_screens.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -240,6 +243,19 @@ class Hub extends StatefulWidget {
 class _HubState extends State<Hub> {
   int tab = 0;
   RoutineStore get s => widget.store;
+  late final CardioTracker cardio;
+  @override
+  void initState() {
+    super.initState();
+    cardio = CardioTracker(s);
+  }
+
+  @override
+  void dispose() {
+    cardio.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
@@ -253,27 +269,40 @@ class _HubState extends State<Hub> {
       ),
       actions: [
         IconButton(
+          tooltip: 'Search workouts',
+          icon: const Icon(Icons.search),
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => WorkoutSearchScreen(store: s, open: details),
+            ),
+          ),
+        ),
+        IconButton(
           tooltip: 'Calendar',
           icon: const Icon(Icons.calendar_month_outlined),
           onPressed: calendar,
         ),
       ],
     ),
-    body: ListenableBuilder(
-      listenable: s,
-      builder: (c, _) => ListView(
-        key: PageStorageKey(tab),
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-        children: switch (tab) {
-          0 => home(),
-          1 => train(),
-          2 => progress(),
-          3 => quests(),
-          _ => athlete(),
-        },
-      ),
-    ),
+    body: tab == 2
+        ? CardioPage(tracker: cardio)
+        : ListenableBuilder(
+            listenable: s,
+            builder: (c, _) => ListView(
+              key: PageStorageKey(tab),
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+              children: switch (tab) {
+                0 => home(),
+                1 => train(),
+                3 => progress(),
+                4 => quests(),
+                _ => athlete(),
+              },
+            ),
+          ),
     bottomNavigationBar: NavigationBar(
+      labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
       selectedIndex: tab,
       onDestinationSelected: (v) => setState(() => tab = v),
       destinations: const [
@@ -283,6 +312,10 @@ class _HubState extends State<Hub> {
           label: 'Home',
         ),
         NavigationDestination(icon: Icon(Icons.fitness_center), label: 'Train'),
+        NavigationDestination(
+          icon: Icon(Icons.directions_run),
+          label: 'Cardio',
+        ),
         NavigationDestination(icon: Icon(Icons.insights), label: 'Progress'),
         NavigationDestination(
           icon: Icon(Icons.emoji_events_outlined),
@@ -348,6 +381,18 @@ class _HubState extends State<Hub> {
         'Hey, ${s.profile?['name']}.',
         '${dateLabel(today.millisecondsSinceEpoch)} · ${stats.rank}',
       ),
+      if (cardio.hasSession)
+        Panel(
+          child: ListTile(
+            leading: const Icon(Icons.directions_run, color: lime),
+            title: Text(
+              cardio.running ? 'Cardio recording' : 'Cardio session paused',
+            ),
+            subtitle: const Text('Open Cardio to view your route or finish.'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => setState(() => tab = 2),
+          ),
+        ),
       Panel(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -674,7 +719,8 @@ class _HubState extends State<Hub> {
         },
         child: const Text('View any exercise history'),
       ),
-      const Section('Personal records'),
+      PersonalBestsPanel(workouts: s.workouts, open: details),
+      const Section('Best weighted loads'),
       if (records.isEmpty)
         const Panel(
           child: Text('Log weighted sets to start your record book.'),
@@ -730,7 +776,9 @@ class _HubState extends State<Hub> {
                   contentPadding: EdgeInsets.zero,
                   title: Text('${w['name']}'),
                   subtitle: Text(
-                    '${dateLabel(integer(w['date']))}\n${setCount(w)} sets · ${integer(w['duration']) ~/ 60} min · ${s.weight(volume(w))} volume',
+                    w['cardio'] != null
+                        ? '${dateLabel(integer(w['date']))}\n${(number(w['cardio']['distanceMeters']) / 1000).toStringAsFixed(2)} km · ${integer(w['duration']) ~/ 60} min · GPS'
+                        : '${dateLabel(integer(w['date']))}\n${setCount(w)} sets · ${integer(w['duration']) ~/ 60} min · ${s.weight(volume(w))} volume',
                   ),
                   isThreeLine: true,
                   trailing: const Icon(Icons.chevron_right),
@@ -740,6 +788,10 @@ class _HubState extends State<Hub> {
             )
             .toList();
   Future<void> details(Json w) async {
+    if (w['cardio'] != null) {
+      await showCardioDetails(context, s, w);
+      return;
+    }
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -789,7 +841,14 @@ class _HubState extends State<Hub> {
                         (e) => {
                           ...copyJson(e),
                           'sets': rows(e['sets'])
-                              .map((r) => {...r, 'complete': false})
+                              .map(
+                                (r) => {
+                                  ...r,
+                                  'complete': false,
+                                  'holdStartedAt': 0,
+                                  'holdElapsedMillis': 0,
+                                },
+                              )
                               .toList(),
                         },
                       )
@@ -1038,6 +1097,18 @@ class _HubState extends State<Hub> {
   List<Widget> athlete() => [
     PageHeading('${s.profile?['name']}', 'Your athlete space.'),
     const Section('Preferences'),
+    Panel(
+      child: ListTile(
+        leading: const Icon(Icons.notifications_outlined),
+        title: const Text('Training reminders'),
+        subtitle: const Text('Choose days and times for your workouts'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => ReminderScreen(store: s)),
+        ),
+      ),
+    ),
     Panel(
       child: Column(
         children: [

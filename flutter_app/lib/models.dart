@@ -178,6 +178,18 @@ void validateEntries(dynamic raw, {bool saved = false}) {
       );
     }
     for (final s in rows(entry['sets'])) {
+      for (final key in ['holdElapsedMillis', 'holdStartedAt']) {
+        if (s[key] != null &&
+            (s[key] is! num ||
+                !number(s[key]).isFinite ||
+                number(s[key]) < 0 ||
+                number(s[key]) >
+                    (key == 'holdElapsedMillis'
+                        ? 86400000
+                        : 8640000000000000))) {
+          throw const FormatException('Invalid hold timer.');
+        }
+      }
       for (final field in [
         ('weight', 10000.0),
         ('rpe', 10.0),

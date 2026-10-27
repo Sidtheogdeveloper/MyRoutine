@@ -1,9 +1,13 @@
 import 'models.dart';
+import 'cardio_data.dart';
+import 'training_features.dart';
 
 void validateBackupData(Json data) {
+  validateTrainingSettings(data);
   bool date(dynamic value) =>
       value is num && value.isFinite && value >= 0 && value <= 8640000000000000;
   void session(Json w, {bool draft = false}) {
+    if (w['cardio'] != null) validateCardio(w['cardio']);
     if (w['name'] is! String ||
         !date(w['date']) ||
         (w['notes'] != null && w['notes'] is! String)) {
@@ -27,6 +31,7 @@ void validateBackupData(Json data) {
   }
 
   final ids = <int>{};
+  if (data['cardioDraft'] != null) validateCardio(data['cardioDraft']);
   for (final w in rows(data['workouts'])) {
     if (w['id'] is! num || !ids.add(integer(w['id']))) {
       throw const FormatException('Invalid or duplicate workout ID.');

@@ -10,6 +10,7 @@ import 'theme.dart';
 import 'planning.dart';
 import 'entry_options.dart';
 import 'workout_rows.dart';
+import 'duration_fields.dart';
 
 class WorkoutScreen extends StatefulWidget {
   final RoutineStore store;
@@ -135,6 +136,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       );
       if (choice == null) return;
       if (choice == 'save') {
+        for (final e in session['entries'] as List) {
+          for (final s in e['sets'] as List) {
+            if (integer(s['holdStartedAt']) > 0) pauseHold(s);
+          }
+        }
         session['pausedAt'] = DateTime.now().millisecondsSinceEpoch;
         session['rest'] = 0;
         try {
