@@ -5,11 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import 'models.dart';
+import 'ai_features.dart';
 import 'store.dart';
 import 'theme.dart';
 import 'planning.dart';
 import 'entry_options.dart';
 import 'workout_rows.dart';
+import 'online_workout_ai.dart';
 import 'duration_fields.dart';
 
 class WorkoutScreen extends StatefulWidget {
@@ -24,7 +26,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     with WidgetsBindingObserver {
   late Json session;
   late Timer timer;
-  final form = GlobalKey<FormState>();
+  Json? expandedEntry;
   bool saving = false, leaving = false;
   bool foreground = true;
   String? nextExercise;
@@ -39,12 +41,18 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   void initState() {
     super.initState();
     session = copyJson(widget.editing ?? store.draft!);
+    if ((session['entries'] as List).isNotEmpty) {
+      expandedEntry = exerciseAt(0);
+    }
     if (widget.editing == null && integer(session['pausedAt']) > 0) {
       session['pausedMillis'] =
           integer(session['pausedMillis']) +
           DateTime.now().millisecondsSinceEpoch -
           integer(session['pausedAt']);
       session['pausedAt'] = 0;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(persist());
+      });
     }
     WidgetsBinding.instance.addObserver(this);
     WakelockPlus.enable();
@@ -56,7 +64,6 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       }
       if (mounted) setState(() {});
     });
-    persist();
   }
 
   @override
@@ -161,6 +168,142 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   Json exerciseAt(int index) => (session['entries'] as List)[index] as Json;
+
+  void expandExercise(Json entry) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => expandedEntry = entry);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final target = GlobalObjectKey<FormState>(entry).currentContext;
+      if (target != null) {
+        Scrollable.ensureVisible(
+          target,
+          alignment: .05,
+          duration: const Duration(milliseconds: 220),
+        );
+      }
+    });
+  }
+
+  bool validateInputs() {
+    for (final entry in session['entries'] as List) {
+      final valid = GlobalObjectKey<FormState>(entry).currentState?.validate();
+      if (valid == false) {
+        expandExercise(entry as Json);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<void> logAiSet() async {
+    if (entries.isEmpty) return;
+    final result = await showModalBottomSheet<Json>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheet) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheet).bottom),
+        child: SizedBox(
+          height: MediaQuery.sizeOf(sheet).height * .64,
+          child: ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              const Section('Log one set from a description'),
+              AiAction(
+                title: 'Preview set',
+                typed: true,
+                voice: true,
+                queryLabel: 'Describe one set',
+                queryHint: 'Bench press 60 kg × 8',
+
+                answer: (text) => workoutAdviceOnline(context, 'set', {
+                  'text': text,
+                  'choices': aiChoices(entries),
+                  'unit': store.unit,
+                }),
+                result: (value) {
+                  final matches = entries
+                      .where((e) => e['id'] == value['exerciseId'])
+                      .toList();
+                  if (matches.length != 1) {
+                    return const Text(
+                      'Choose an exercise with a unique name in this workout.',
+                    );
+                  }
+                  final e = matches.single, mode = loggingMode(matches.single);
+                  final valid = switch (mode) {
+                    'Timed' || 'Cardio' => integer(value['seconds']) > 0,
+                    'Strength' =>
+                      integer(value['reps']) > 0 &&
+                          value['load'] is num &&
+                          value['unit'] != null,
+                    'Assisted' =>
+                      integer(value['reps']) > 0 &&
+                          value['assistance'] is num &&
+                          value['unit'] != null,
+                    _ => integer(value['reps']) > 0,
+                  };
+                  if (!valid) {
+                    return const Text(
+                      'Some set details are missing. Review your input and try again.',
+                    );
+                  }
+                  double kg(Object? v) =>
+                      number(v) / (value['unit'] == 'lb' ? 2.2046226218 : 1);
+                  final set = {
+                    ...newSet(
+                      weight: kg(value['load']),
+                      reps: integer(value['reps']),
+                    ),
+                    'seconds': integer(value['seconds']),
+                    'distance': number(value['distanceKm']),
+                    'assistance': kg(value['assistance']),
+                    'rpe': number(value['rpe']),
+                    'complete': true,
+                  };
+                  try {
+                    validateEntries([
+                      {
+                        ...e,
+                        'sets': [set],
+                      },
+                    ], saved: true);
+                  } on FormatException catch (error) {
+                    return Text(error.message);
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${e['name']} · ${setDescription(e, set, store.weight)}',
+                      ),
+                      if (number(set['rpe']) > 0) Text('RPE ${set['rpe']}'),
+                      FilledButton(
+                        onPressed: () =>
+                            Navigator.pop(sheet, {'id': e['id'], 'set': set}),
+                        child: const Text('Add completed set'),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || result == null) return;
+    final matches = entries.where((e) => e['id'] == result['id']).toList();
+    if (matches.length == 1) {
+      change(() => (matches.single['sets'] as List).add(result['set']));
+      final entry = (session['entries'] as List).cast<Json>().firstWhere(
+        (entry) => identical(entry['sets'], matches.single['sets']),
+      );
+      expandExercise(entry);
+    }
+  }
+
   Future<void> addExercise() async {
     final exercise = await Navigator.push<Json>(
       context,
@@ -169,7 +312,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
       ),
     );
     if (exercise != null) {
-      change(() => (session['entries'] as List).add(store.entry(exercise)));
+      final entry = store.entry(exercise);
+      change(() => (session['entries'] as List).add(entry));
+      expandExercise(entry);
     }
   }
 
@@ -212,7 +357,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
   }
 
   Future<void> finish() async {
-    if (!form.currentState!.validate()) {
+    if (!validateInputs()) {
       message(context, 'Check the highlighted inputs.');
       return;
     }
@@ -238,10 +383,10 @@ class _WorkoutScreenState extends State<WorkoutScreen>
               if (widget.editing == null)
                 Text(
                   '+${sessionXp(setCount(saved))} XP',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 34,
                     fontWeight: FontWeight.bold,
-                    color: lime,
+                    color: context.trainingAccent,
                   ),
                 ),
               Text(
@@ -441,6 +586,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
             PopupMenuButton<String>(
               tooltip: 'Workout options',
               itemBuilder: (c) => [
+                if (widget.editing == null && entries.isNotEmpty)
+                  const PopupMenuItem(
+                    value: 'aiSet',
+                    child: Text('Log set from text or voice'),
+                  ),
                 const PopupMenuItem(
                   value: 'details',
                   child: Text('Workout details'),
@@ -453,9 +603,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
               ],
               onSelected: (value) async {
                 if (value == 'details') sessionDetails();
-                if (value == 'targets' &&
+                if (value == 'aiSet') await logAiSet();
+                if (context.mounted &&
+                    value == 'targets' &&
                     await reviewTargets(context, store, session)) {
-                  change(() {});
+                  if (mounted) change(() {});
                 }
               },
             ),
@@ -463,10 +615,17 @@ class _WorkoutScreenState extends State<WorkoutScreen>
         ),
         body: SafeArea(
           bottom: false,
-          child: Form(
-            key: form,
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(14, 4, 14, 18),
+          child: ReorderableListView.builder(
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 18),
+            buildDefaultDragHandles: false,
+            itemCount: entries.length,
+            itemBuilder: (_, index) => exerciseCard(index),
+            onReorderItem: (from, to) => change(() {
+              final list = session['entries'] as List;
+              list.insert(to, list.removeAt(from));
+            }),
+            header: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(2, 2, 2, 16),
@@ -489,10 +648,10 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                           IconButton(
                             tooltip: 'Edit workout details',
                             onPressed: sessionDetails,
-                            icon: const Icon(
+                            icon: Icon(
                               Icons.edit_outlined,
                               size: 18,
-                              color: Colors.white54,
+                              color: context.subtle,
                             ),
                           ),
                         ],
@@ -512,7 +671,7 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                           _stat(
                             Icons.check_circle_outline,
                             '$completed ${completed == 1 ? 'set' : 'sets'}',
-                            color: lime,
+                            color: context.trainingAccent,
                           ),
                           _stat(Icons.fitness_center, store.weight(total)),
                         ],
@@ -525,18 +684,22 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                     padding: const EdgeInsets.only(bottom: 12),
                     child: Text(
                       'Next in superset: $nextExercise',
-                      style: const TextStyle(
-                        color: purple,
+                      style: TextStyle(
+                        color: context.insightAccent,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
                 if (entries.isEmpty)
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.symmetric(vertical: 56, horizontal: 20),
                     child: Column(
                       children: [
-                        Icon(Icons.fitness_center, size: 42, color: lime),
+                        Icon(
+                          Icons.fitness_center,
+                          size: 42,
+                          color: context.trainingAccent,
+                        ),
                         SizedBox(height: 14),
                         Text(
                           'Ready when you are.',
@@ -549,28 +712,32 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                         Text(
                           'Add your first exercise to start logging.',
                           textAlign: TextAlign.center,
-                          style: TextStyle(color: Colors.white54),
+                          style: TextStyle(color: context.subtle),
                         ),
                       ],
                     ),
                   ),
-                ...List.generate(entries.length, exerciseCard),
+              ],
+            ),
+            footer: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size.fromHeight(48),
-                    side: const BorderSide(color: Colors.white24),
+                    side: BorderSide(color: context.colors.outlineVariant),
                   ),
                   onPressed: saving ? null : addExercise,
                   icon: const Icon(Icons.add, size: 20),
                   label: const Text('Add exercise'),
                 ),
                 if (entries.isNotEmpty)
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.only(top: 12),
                     child: Text(
                       'Tap a set number for RPE, set type or removal.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 11, color: Colors.white38),
+                      style: TextStyle(fontSize: 11, color: context.subtle),
                     ),
                   ),
               ],
@@ -587,16 +754,20 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                     vertical: 8,
                   ),
                   decoration: BoxDecoration(
-                    color: surface,
+                    color: context.colors.surface,
                     border: Border(
                       top: BorderSide(
-                        color: Colors.white.withValues(alpha: .08),
+                        color: context.colors.onSurface.withValues(alpha: .08),
                       ),
                     ),
                   ),
                   child: Row(
                     children: [
-                      const Icon(Icons.timer_outlined, size: 20, color: purple),
+                      Icon(
+                        Icons.timer_outlined,
+                        size: 20,
+                        color: context.insightAccent,
+                      ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: InkWell(
@@ -610,11 +781,11 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                               children: [
                                 Text(
                                   remaining > 0 ? 'REST' : 'REST TIMER',
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 10,
                                     fontWeight: FontWeight.w700,
                                     letterSpacing: 1,
-                                    color: Colors.white54,
+                                    color: context.subtle,
                                   ),
                                 ),
                                 Text(
@@ -625,8 +796,8 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                                     fontSize: 21,
                                     fontWeight: FontWeight.w800,
                                     color: remaining > 0
-                                        ? purple
-                                        : Colors.white70,
+                                        ? context.insightAccent
+                                        : context.subtle,
                                   ),
                                 ),
                               ],
@@ -640,9 +811,9 @@ class _WorkoutScreenState extends State<WorkoutScreen>
                             change(() => session['rest'] = 0);
                             store.cancelRest();
                           },
-                          child: const Text(
+                          child: Text(
                             'Skip',
-                            style: TextStyle(color: Colors.white60),
+                            style: TextStyle(color: context.subtle),
                           ),
                         ),
                         OutlinedButton(
@@ -662,81 +833,116 @@ class _WorkoutScreenState extends State<WorkoutScreen>
     );
   }
 
-  Widget _stat(IconData icon, String label, {Color color = Colors.white54}) =>
-      Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14, color: color),
-          const SizedBox(width: 5),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: color,
-            ),
-          ),
-        ],
-      );
+  Widget _stat(IconData icon, String label, {Color? color}) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(icon, size: 14, color: color ?? context.subtle),
+      const SizedBox(width: 5),
+      Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: color ?? context.subtle,
+        ),
+      ),
+    ],
+  );
   Widget exerciseCard(int index) {
     final e = exerciseAt(index);
-    return WorkoutExerciseCard(
+    return _RetainedExercise(
       key: ObjectKey(e),
-      entry: e,
-      store: store,
-      changed: () {
-        if (mounted && !leaving) change(() {});
-      },
-      moveUp: index == 0
-          ? null
-          : () => change(() {
-              final list = session['entries'] as List;
-              list.insert(index - 1, list.removeAt(index));
-            }),
-      remove: () => change(() => (session['entries'] as List).removeAt(index)),
-      complete: (round) {
-        if (!form.currentState!.validate()) return;
-        FocusManager.instance.primaryFocus?.unfocus();
-        final row = (e['sets'] as List)[round] as Json;
-        final checking = row['complete'] != true;
-        row['complete'] = checking;
-        try {
-          validateEntries([e]);
-        } catch (error) {
-          row['complete'] = !checking;
-          message(context, '$error');
-          return;
-        }
-        change(() {});
-        if (checking) {
-          HapticFeedback.mediumImpact();
-          if (widget.editing == null) {
-            final next = nextSupersetEntry(entries, index, round);
-            if (next != null) {
-              change(() {
-                nextExercise = '${next['name']}';
-                session['rest'] = 0;
-              });
-              store.cancelRest();
-            } else {
-              change(() => nextExercise = null);
-              startRest(
-                integer(
-                  e['restSeconds'],
-                  integer(store.data['restSeconds'], 90),
-                ),
-              );
+      child: Form(
+        key: GlobalObjectKey<FormState>(e),
+        child: WorkoutExerciseCard(
+          entry: e,
+          expanded: identical(e, expandedEntry),
+          expand: () => expandExercise(e),
+          store: store,
+          changed: () {
+            if (mounted && !leaving) change(() {});
+          },
+          reorderIndex: !saving ? index : null,
+          remove: () => change(() {
+            final list = session['entries'] as List;
+            list.removeAt(index);
+            if (identical(expandedEntry, e)) {
+              expandedEntry = list.isEmpty
+                  ? null
+                  : list[index.clamp(0, list.length - 1)] as Json;
             }
-          }
-          final record = store.stats.records[integer(e['id'])] ?? 0;
-          if (loggingMode(e) == 'Strength' &&
-              row['type'] != 'Warm-up' &&
-              record > 0 &&
-              number(row['weight']) > record) {
-            message(context, 'New best load!');
-          }
-        }
-      },
+          }),
+          complete: (round) {
+            if (!validateInputs()) return;
+            FocusManager.instance.primaryFocus?.unfocus();
+            final row = (e['sets'] as List)[round] as Json;
+            final checking = row['complete'] != true;
+            row['complete'] = checking;
+            try {
+              validateEntries([e]);
+            } catch (error) {
+              row['complete'] = !checking;
+              message(context, '$error');
+              return;
+            }
+            change(() {});
+            if (checking) {
+              HapticFeedback.mediumImpact();
+              if (widget.editing == null) {
+                final next = nextSupersetEntry(entries, index, round);
+                if (next != null) {
+                  change(() {
+                    nextExercise = '${next['name']}';
+                    session['rest'] = 0;
+                  });
+                  store.cancelRest();
+                  final selected = (session['entries'] as List)
+                      .cast<Json>()
+                      .firstWhere(
+                        (entry) => identical(entry['sets'], next['sets']),
+                      );
+                  expandExercise(selected);
+                } else {
+                  change(() => nextExercise = null);
+                  startRest(
+                    integer(
+                      e['restSeconds'],
+                      integer(store.data['restSeconds'], 90),
+                    ),
+                  );
+                }
+              }
+              final record = store.stats.records[integer(e['id'])] ?? 0;
+              if (loggingMode(e) == 'Strength' &&
+                  row['type'] != 'Warm-up' &&
+                  record > 0 &&
+                  number(row['weight']) > record) {
+                message(context, 'New best load!');
+              }
+            }
+          },
+        ),
+      ),
     );
+  }
+}
+
+class _RetainedExercise extends StatefulWidget {
+  const _RetainedExercise({super.key, required this.child});
+  final Widget child;
+
+  @override
+  State<_RetainedExercise> createState() => _RetainedExerciseState();
+}
+
+class _RetainedExerciseState extends State<_RetainedExercise>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
   }
 }

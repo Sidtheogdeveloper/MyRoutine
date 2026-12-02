@@ -160,7 +160,11 @@ double workoutCalories(Json workout, double profileWeight) {
   return avg * profileWeight * integer(workout['duration']) / 3600;
 }
 
-void validateEntries(dynamic raw, {bool saved = false}) {
+void validateEntries(
+  dynamic raw, {
+  bool saved = false,
+  bool allowUnrecordedHold = false,
+}) {
   if (raw is! List) throw const FormatException('Invalid exercise list.');
   for (final entry in rows(raw)) {
     if (entry['id'] is! num ||
@@ -215,7 +219,9 @@ void validateEntries(dynamic raw, {bool saved = false}) {
         throw const FormatException('Invalid set values.');
       }
       if (saved || s['complete'] == true) {
-        if (mode == 'Timed' && integer(s['seconds']) <= 0) {
+        if (mode == 'Timed' &&
+            integer(s['seconds']) <= 0 &&
+            !(allowUnrecordedHold && number(s['seconds']) == 0)) {
           throw const FormatException(
             'A completed timed hold needs a duration.',
           );
@@ -308,7 +314,10 @@ String setDescription(
   Json set,
   String Function(double) weight,
 ) => switch (loggingMode(entry)) {
-  'Timed' => '${integer(set['seconds'])} sec hold',
+  'Timed' =>
+    integer(set['seconds']) > 0
+        ? '${integer(set['seconds'])} sec hold'
+        : 'Duration not recorded',
   'Cardio' =>
     '${durationLabel(integer(set['seconds']))} · ${number(set['distance']).toStringAsFixed(2)} km',
   'Assisted' =>
@@ -354,15 +363,26 @@ class TrainingStats {
   int get xp =>
       questXp + valid.fold<int>(0, (sum, w) => sum + sessionXp(setCount(w)));
   int get level => 1 + xp ~/ 500;
-  String get rank => level < 5
-      ? 'Rookie'
-      : level < 10
-      ? 'Contender'
-      : level < 20
-      ? 'Challenger'
-      : level < 35
-      ? 'Elite'
-      : 'Legend';
+  static const ranks = <(int, String)>[
+    (1, 'Rookie'),
+    (5, 'Contender'),
+    (10, 'Challenger'),
+    (15, 'Competitor'),
+    (20, 'Elite'),
+    (25, 'Veteran'),
+    (30, 'Champion'),
+    (35, 'Legend'),
+    (50, 'Trailblazer'),
+    (65, 'Titan'),
+    (80, 'Hall of Famer'),
+    (100, 'Icon'),
+    (125, 'Immortal'),
+    (150, 'Vanguard'),
+  ];
+  String get rank => ranks.lastWhere((tier) => tier.$1 <= level).$2;
+  (int, String)? get nextRank =>
+      ranks.where((tier) => tier.$1 > level).firstOrNull;
+  int get xpToNextLevel => 500 - xp % 500;
   int get streak {
     final weeks = valid
         .map(

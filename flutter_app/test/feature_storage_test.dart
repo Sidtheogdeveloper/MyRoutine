@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:myroutine/models.dart';
+import 'package:myroutine/planning.dart';
 import 'package:myroutine/store.dart';
 
 void main() {
@@ -34,6 +35,79 @@ void main() {
           .millisecondsSinceEpoch;
     return store.finish(session);
   }
+
+  test(
+    'The tour preference survives relaunch and stays outside workout data',
+    () async {
+      expect(store.featureTourPending, isFalse);
+      final profile = {
+        'name': 'Sam',
+        'age': 28,
+        'heightCm': 175,
+        'weightKg': 70,
+      };
+      await store.saveProfile(profile, startTour: true);
+      expect(store.featureTourPending, isTrue);
+      await store.close();
+      store = RoutineStore(databasePath: '${directory.path}/state.db');
+      await store.load();
+      expect(store.featureTourPending, isTrue);
+      expect(store.data.containsKey('_featureTourPending'), isFalse);
+
+      await store.finishFeatureTour();
+      await store.close();
+      store = RoutineStore(databasePath: '${directory.path}/state.db');
+      await store.load();
+      expect(store.featureTourPending, isFalse);
+      expect(store.profile?['name'], 'Sam');
+      await store.saveProfile({...profile, 'name': 'Sam R'}, startTour: true);
+      expect(store.featureTourPending, isFalse);
+    },
+  );
+
+  test('Quick starts resolve the catalog and use reps or timed targets', () {
+    expect(workoutPresetNames, [
+      'Push',
+      'Pull',
+      'Legs',
+      'Full body',
+      'Dumbbell only',
+      'Bodyweight',
+      'Core & holds',
+      'Upper body',
+    ]);
+    // Backups can contain a shorter legacy catalog than the bundled one.
+    store.data['catalog'] = [store.catalog.first];
+    for (final name in workoutPresetNames) {
+      final entries = presetEntries(store, name);
+      expect(entries, hasLength(4), reason: name);
+      validateEntries(entries);
+    }
+
+    final pushUp = presetEntries(store, 'Bodyweight').first;
+    final logged = copyJson(pushUp);
+    (logged['sets'] as List).first['weight'] = 12.5;
+    store.data['workouts'] = [
+      {
+        'date': 1,
+        'entries': [logged],
+      },
+    ];
+    final bodyweight = presetEntries(store, 'Bodyweight');
+    expect(bodyweight.map(loggingMode), everyElement('Bodyweight'));
+    expect(rows(bodyweight.first['sets']).first['weight'], 0.0);
+
+    final core = presetEntries(store, 'Core & holds');
+    expect(core.map(loggingMode), [
+      'Bodyweight',
+      'Bodyweight',
+      'Timed',
+      'Timed',
+    ]);
+    final holds = core.skip(2).expand((entry) => rows(entry['sets']));
+    expect(holds.map((set) => set['reps']), everyElement(0));
+    expect(holds.map((set) => set['seconds']), [30, 30, 20, 20]);
+  });
 
   test('Saved workout edits persist notes, date, duration, sets and recalculated calories', () async {
     final w = await savedWorkout();

@@ -162,9 +162,9 @@ class _DurationEditorState extends State<DurationEditor> {
           Center(
             child: Text(
               friendlyDuration(holdMillis(widget.set) ~/ 1000),
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 48,
-                color: lime,
+                color: context.trainingAccent,
                 fontWeight: FontWeight.w800,
               ),
             ),
@@ -239,7 +239,8 @@ class _DurationEditorState extends State<DurationEditor> {
             ),
           ],
         ),
-        if (error != null) Text(error!, style: const TextStyle(color: orange)),
+        if (error != null)
+          Text(error!, style: TextStyle(color: context.cautionAccent)),
         const SizedBox(height: 20),
         FilledButton(
           onPressed: running

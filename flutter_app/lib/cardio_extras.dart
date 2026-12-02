@@ -33,22 +33,26 @@ class CardioGoals extends StatelessWidget {
               children: [
                 Text(
                   '${goal.$1} goal · ${goal.$4 == 'km' ? '${(goal.$2 / 1000).toStringAsFixed(2)} km' : friendlyDuration(goal.$2.toInt())}${goal.$3 >= goal.$2 ? ' · Reached!' : ''}',
-                  style: TextStyle(color: goal.$3 >= goal.$2 ? lime : purple),
+                  style: TextStyle(
+                    color: goal.$3 >= goal.$2
+                        ? context.trainingAccent
+                        : context.insightAccent,
+                  ),
                 ),
                 const SizedBox(height: 6),
                 LinearProgressIndicator(
                   value: (goal.$3 / goal.$2).clamp(0, 1),
-                  color: lime,
+                  color: context.trainingAccent,
                 ),
               ],
             ),
           ),
       if (settings['audioCues'] == true)
-        const Padding(
+        Padding(
           padding: EdgeInsets.only(top: 12),
           child: Text(
             'Audio on · every km, every 5 min, and goals',
-            style: TextStyle(color: Colors.white60, fontSize: 12),
+            style: TextStyle(color: context.subtle, fontSize: 12),
           ),
         ),
     ],
@@ -66,9 +70,9 @@ class CardioSplits extends StatelessWidget {
       children: [
         const Section('Kilometre splits'),
         if (splits.isEmpty)
-          const Text(
+          Text(
             'Splits appear as you move. Older sessions without split samples keep their route and totals.',
-            style: TextStyle(color: Colors.white54, fontSize: 12),
+            style: TextStyle(color: context.subtle, fontSize: 12),
           ),
         for (final split in splits)
           Padding(
@@ -81,12 +85,12 @@ class CardioSplits extends StatelessWidget {
                   split['complete'] == true
                       ? 'Km ${split['km']}'
                       : '${(number(split['meters']) / 1000).toStringAsFixed(2)} km · partial',
-                  style: const TextStyle(color: purple),
+                  style: TextStyle(color: context.insightAccent),
                 ),
                 Text(friendlyDuration(integer(split['millis']) ~/ 1000)),
                 Text(
                   '${cardioPace(number(split['meters']), integer(split['millis']))} /km',
-                  style: const TextStyle(color: Colors.white60),
+                  style: TextStyle(color: context.subtle),
                 ),
               ],
             ),
@@ -105,7 +109,7 @@ class CardioSetup extends StatefulWidget {
 
 class _CardioSetupState extends State<CardioSetup> {
   late TextEditingController distance, minutes, seconds;
-  late bool audio;
+  late bool audio, autoPause;
   bool saving = false;
   String? error;
   @override
@@ -121,6 +125,7 @@ class _CardioSetupState extends State<CardioSetup> {
     minutes = TextEditingController(text: '${duration ~/ 60}');
     seconds = TextEditingController(text: '${duration % 60}');
     audio = settings['audioCues'] == true;
+    autoPause = settings['autoPause'] != false;
   }
 
   @override
@@ -177,9 +182,18 @@ class _CardioSetupState extends State<CardioSetup> {
           ],
         ),
         const SizedBox(height: 10),
-        const Text(
+        Text(
           'Use 0:00 for no time goal. Reaching a goal keeps recording until you finish.',
-          style: TextStyle(color: Colors.white60),
+          style: TextStyle(color: context.subtle),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Auto-pause when stopped'),
+          subtitle: const Text(
+            'Pauses after about 15 seconds stopped; resumes after sustained movement. GPS stays on while auto-paused. Manual pause stays paused.',
+          ),
+          value: autoPause,
+          onChanged: (value) => setState(() => autoPause = value),
         ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
@@ -195,11 +209,12 @@ class _CardioSetupState extends State<CardioSetup> {
           icon: const Icon(Icons.volume_up_outlined),
           label: const Text('Test voice'),
         ),
-        const Text(
+        Text(
           'Uses your device’s speech engine and media volume. An installed voice may be needed.',
-          style: TextStyle(color: Colors.white54, fontSize: 12),
+          style: TextStyle(color: context.subtle, fontSize: 12),
         ),
-        if (error != null) Text(error!, style: const TextStyle(color: orange)),
+        if (error != null)
+          Text(error!, style: TextStyle(color: context.cautionAccent)),
         const SizedBox(height: 18),
         FilledButton(
           onPressed: saving
@@ -225,6 +240,7 @@ class _CardioSetupState extends State<CardioSetup> {
                       'goalMeters': km * 1000,
                       'goalSeconds': duration,
                       'audioCues': audio,
+                      'autoPause': autoPause,
                     });
                     if (context.mounted) Navigator.pop(context);
                   } catch (e) {

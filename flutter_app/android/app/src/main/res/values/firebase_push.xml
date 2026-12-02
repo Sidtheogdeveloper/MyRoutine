@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Public Firebase Android application options used by FCM. -->
+    <string name="google_app_id" translatable="false">1:428767909428:android:2bbf84728069384d669c61</string>
+    <string name="gcm_defaultSenderId" translatable="false">428767909428</string>
+    <string name="project_id" translatable="false">myroutine-25744</string>
+    <string name="google_api_key" translatable="false">AIzaSyB4tW0sodr77KY4Tu_XRGOrCAcDroSAxx0</string>
+</resources>

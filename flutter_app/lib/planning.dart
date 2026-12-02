@@ -3,10 +3,186 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import 'models.dart';
+import 'ranked_search.dart';
+import 'ai_features.dart';
+import 'workout_ai.dart';
+import 'online_workout_ai.dart';
 import 'store.dart';
 import 'theme.dart';
 import 'entry_options.dart';
 export 'charts.dart';
+
+Future<List<Json>?> previewRoutineAdaptation(
+  BuildContext context,
+  RoutineStore store,
+  List<Json> entries, {
+  bool today = false,
+  String request = '',
+}) {
+  final catalog = {for (final e in store.catalog) integer(e['id']): e};
+  final allowedEquipment =
+      catalog.values
+          .map((e) => e['equipment'])
+          .whereType<String>()
+          .where((e) => e.isNotEmpty)
+          .toSet()
+          .toList()
+        ..sort();
+  if (allowedEquipment.isEmpty) return Future.value(null);
+  var selected = allowedEquipment.contains('Dumbbell')
+      ? 'Dumbbell'
+      : allowedEquipment.first;
+  var minutes = 30;
+  final sources = [
+    for (var index = 0; index < entries.length; index++)
+      {
+        ...aiChoices([entries[index]]).single,
+        'index': index,
+        'sets': rows(entries[index]['sets']).length,
+        'reps': integer(rows(entries[index]['sets']).firstOrNull?['reps'], 8),
+        'restSeconds': integer(
+          entries[index]['restSeconds'],
+          integer(store.data['restSeconds'], 90),
+        ),
+        'workSeconds': rows(entries[index]['sets']).fold<int>(
+          0,
+          (maxSeconds, s) => max(maxSeconds, integer(s['seconds'])),
+        ),
+      },
+  ];
+  return showModalBottomSheet<List<Json>>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (sheet) => StatefulBuilder(
+      builder: (sheet, redraw) => SizedBox(
+        height: MediaQuery.sizeOf(sheet).height * .85,
+        child: ListView(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            20,
+            20,
+            20 + MediaQuery.viewInsetsOf(sheet).bottom,
+          ),
+          children: [
+            Section(today ? 'Adapt today’s workout' : 'Adapt this routine'),
+            DropdownButtonFormField<int>(
+              initialValue: minutes,
+              decoration: const InputDecoration(labelText: 'Minutes'),
+              items: [
+                for (final v in [10, 15, 20, 30, 45, 60, 90])
+                  DropdownMenuItem(value: v, child: Text('$v')),
+              ],
+              onChanged: (v) => redraw(() => minutes = v ?? minutes),
+            ),
+            DropdownButtonFormField<String>(
+              initialValue: selected,
+              decoration: const InputDecoration(labelText: 'Equipment'),
+              items: [
+                for (final v in allowedEquipment)
+                  DropdownMenuItem(value: v, child: Text(v)),
+              ],
+              onChanged: (v) => redraw(() => selected = v ?? selected),
+            ),
+            const SizedBox(height: 12),
+            AiAction(
+              key: ValueKey((minutes, selected)),
+              title: 'Preview adaptation',
+              typed: true,
+              optionalQuery: true,
+              initialQuery: request,
+              queryLabel: 'Describe your constraints',
+              queryHint: 'I have 30 minutes and only dumbbells today',
+              answer: (request) {
+                final constraints = routineConstraints(
+                  request,
+                  allowedEquipment,
+                  minutes,
+                  selected,
+                );
+                if (constraints['clarify'] case final String message) {
+                  throw FormatException(message);
+                }
+                return workoutAdviceOnline(sheet, 'routine', {
+                  ...constraints,
+                  'text': request,
+                  'entries': sources,
+                  'choices': aiChoices(
+                    catalog.values.where(
+                      (e) => e['equipment'] == constraints['equipment'],
+                    ),
+                  ),
+                });
+              },
+              result: (value) {
+                final items = rows(value['items']);
+                final adapted = <Json>[];
+                for (final item in items) {
+                  final source = entries[integer(item['sourceIndex'])];
+                  final exercise = catalog[integer(item['exerciseId'])]!;
+                  final sets = integer(item['sets']);
+                  final kept = item['kept'] == true;
+                  final entry = kept
+                      ? copyJson(source)
+                      : store.entry(
+                          exercise,
+                          sets: sets,
+                          reps:
+                              [
+                                'Timed',
+                                'Cardio',
+                              ].contains(loggingMode(exercise))
+                              ? 0
+                              : integer(item['reps']),
+                        );
+                  final sourceSets = rows(entry['sets']);
+                  entry['sets'] = List.generate(
+                    sets,
+                    (i) => i < sourceSets.length ? sourceSets[i] : newSet(),
+                  );
+                  entry['restSeconds'] = item['restSeconds'];
+                  adapted.add(entry);
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'About ${value['estimatedMinutes']} of ${value['minutes']} min · ${value['equipment']}',
+                      style: Theme.of(sheet).textTheme.titleMedium,
+                    ),
+                    const Text(
+                      'Estimate includes a short warm-up and your rest intervals.',
+                    ),
+                    for (final item in items)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          item['kept'] == true
+                              ? "${item['name']} · ${item['sets']} sets"
+                              : "${item['original']} → ${item['name']} · ${item['sets']} sets",
+                        ),
+                        subtitle: Text(item['reason'] as String),
+                      ),
+                    for (final skipped in value['omitted'] as List)
+                      Text('Skipped $skipped'),
+                    const SizedBox(height: 10),
+                    FilledButton(
+                      onPressed: () =>
+                          Navigator.pop(sheet, store.prepare(adapted)),
+                      child: Text(
+                        today ? 'Start adapted workout' : 'Use in editor',
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
 
 const days = [
   'Monday',
@@ -17,27 +193,103 @@ const days = [
   'Saturday',
   'Sunday',
 ];
-List<String> presetNames(String name) => switch (name) {
-  'Push' => [
-    'Barbell Bench Press',
-    'Incline Dumbbell Bench Press',
-    'Dumbbell Lateral Raise',
-    'Triceps Pushdown',
+
+class _PresetExercise {
+  const _PresetExercise(
+    this.name, {
+    this.sets = 3,
+    this.reps = 8,
+    this.bodyweight = false,
+    this.seconds = 0,
+  });
+
+  final String name;
+  final int sets, reps, seconds;
+  final bool bodyweight;
+}
+
+const _workoutPresets = <String, List<_PresetExercise>>{
+  'Push': [
+    _PresetExercise('Barbell Bench Press'),
+    _PresetExercise('Incline Dumbbell Bench Press'),
+    _PresetExercise('Dumbbell Lateral Raise'),
+    _PresetExercise('Triceps Pushdown'),
   ],
-  'Pull' => ['Lat Pulldown', 'Barbell Row', 'Face Pull', 'Dumbbell Curl'],
-  'Legs' => [
-    'Barbell Back Squat',
-    'Romanian Deadlift',
-    'Leg Extension',
-    'Standing Calf Raise',
+  'Pull': [
+    _PresetExercise('Lat Pulldown'),
+    _PresetExercise('Barbell Row'),
+    _PresetExercise('Face Pull'),
+    _PresetExercise('Dumbbell Curl'),
   ],
-  _ => [
-    'Barbell Back Squat',
-    'Barbell Bench Press',
-    'Lat Pulldown',
-    'Romanian Deadlift',
+  'Legs': [
+    _PresetExercise('Barbell Back Squat'),
+    _PresetExercise('Romanian Deadlift'),
+    _PresetExercise('Leg Extension'),
+    _PresetExercise('Standing Calf Raise'),
+  ],
+  'Full body': [
+    _PresetExercise('Barbell Back Squat'),
+    _PresetExercise('Barbell Bench Press'),
+    _PresetExercise('Lat Pulldown'),
+    _PresetExercise('Romanian Deadlift'),
+  ],
+  'Dumbbell only': [
+    _PresetExercise('Goblet Squat', reps: 10),
+    _PresetExercise('One-Arm Dumbbell Row', reps: 10),
+    _PresetExercise('Dumbbell Romanian Deadlift', reps: 10),
+    _PresetExercise('Dumbbell Shoulder Press', reps: 10),
+  ],
+  'Bodyweight': [
+    _PresetExercise('Push-Up', sets: 2, bodyweight: true),
+    _PresetExercise('Split Squat', sets: 2, bodyweight: true),
+    _PresetExercise('Glute Bridge', sets: 2, reps: 12, bodyweight: true),
+    _PresetExercise('Dead Bug', sets: 2, bodyweight: true),
+  ],
+  'Core & holds': [
+    _PresetExercise('Bird Dog', sets: 2, bodyweight: true),
+    _PresetExercise('Dead Bug', sets: 2, bodyweight: true),
+    _PresetExercise('Plank', sets: 2, seconds: 30),
+    _PresetExercise('Side Plank', sets: 2, seconds: 20),
+  ],
+  'Upper body': [
+    _PresetExercise('Barbell Bench Press'),
+    _PresetExercise('Dumbbell Row'),
+    _PresetExercise('Dumbbell Shoulder Press'),
+    _PresetExercise('Lat Pulldown'),
   ],
 };
+
+Iterable<String> get workoutPresetNames => _workoutPresets.keys;
+
+List<Json> presetEntries(RoutineStore store, String name) {
+  final catalog = <String, Json>{};
+  for (final exercise in [...store.catalog, ...store.exercises]) {
+    catalog.putIfAbsent(
+      '${exercise['name']}'.trim().toLowerCase(),
+      () => exercise,
+    );
+  }
+  final entries = <Json>[];
+  for (final exercise in _workoutPresets[name] ?? const <_PresetExercise>[]) {
+    final source = catalog[exercise.name.toLowerCase()];
+    if (source == null) continue;
+    final timed = exercise.seconds > 0;
+    final entry = store.entry(
+      source,
+      sets: exercise.sets,
+      reps: timed ? 0 : exercise.reps,
+    );
+    if (exercise.bodyweight || timed) {
+      entry['mode'] = timed ? 'Timed' : 'Bodyweight';
+      entry['sets'] = [
+        for (final set in rows(entry['sets']))
+          {...set, 'weight': 0.0, 'seconds': exercise.seconds},
+      ];
+    }
+    entries.add(entry);
+  }
+  return entries;
+}
 
 class LibraryScreen extends StatefulWidget {
   final RoutineStore store;
@@ -54,31 +306,28 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   Widget build(BuildContext context) {
     final favorites = store.data['favorites'] as List;
+    final ranking = RankedSearch(search);
     final matches =
-        store.catalog
-            .where(
-              (e) =>
-                  (!favoritesOnly || favorites.contains(e['id'])) &&
-                  (muscle == 'All' || e['muscle'] == muscle) &&
-                  (equipment == 'All' || e['equipment'] == equipment) &&
-                  [
-                    e['name'],
-                    e['muscle'],
-                    e['equipment'],
-                    e['pattern'],
-                    e['secondary'],
-                  ].join(' ').toLowerCase().contains(search.toLowerCase()),
-            )
-            .toList()
-          ..sort((a, b) {
-            final fa = favorites.contains(a['id']),
-                fb = favorites.contains(b['id']);
-            return fa == fb
-                ? '${a['name']}'.compareTo('${b['name']}')
-                : fa
-                ? -1
-                : 1;
-          });
+        [
+          for (final exercise in store.catalog)
+            if ((!favoritesOnly || favorites.contains(exercise['id'])) &&
+                (muscle == 'All' || exercise['muscle'] == muscle) &&
+                (equipment == 'All' || exercise['equipment'] == equipment))
+              (
+                exercise: exercise,
+                name: '${exercise['name']}',
+                favorite: favorites.contains(exercise['id']),
+                score: ranking.score(
+                  '${exercise['name']}',
+                  exerciseSearchText(exercise),
+                ),
+              ),
+        ].where((match) => match.score > 0).toList()..sort((a, b) {
+          final score = b.score.compareTo(a.score);
+          if (score != 0) return score;
+          if (a.favorite != b.favorite) return a.favorite ? -1 : 1;
+          return a.name.compareTo(b.name);
+        });
     final muscles = store.catalog.map((e) => '${e['muscle']}').toSet().toList()
       ..sort();
     final equipmentList =
@@ -162,7 +411,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 : ListView.builder(
                     itemCount: matches.length,
                     itemBuilder: (c, i) {
-                      final e = matches[i];
+                      final e = matches[i].exercise;
                       return ListTile(
                         title: Text('${e['name']}'),
                         subtitle: Text('${e['muscle']} · ${e['equipment']}'),
@@ -174,7 +423,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             favorites.contains(e['id'])
                                 ? Icons.star
                                 : Icons.star_outline,
-                            color: lime,
+                            color: context.trainingAccent,
                           ),
                           onPressed: () async {
                             if (favorites.contains(e['id'])) {
@@ -344,6 +593,19 @@ class _RoutineEditorState extends State<RoutineEditor> {
     super.dispose();
   }
 
+  Future<void> adaptRoutine() async {
+    final proposed = await previewRoutineAdaptation(
+      context,
+      widget.store,
+      rows(routine['entries']),
+    );
+    if (!mounted || proposed == null) return;
+    setState(() {
+      routine['entries'] = proposed;
+      routine['rest'] = false;
+    });
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
@@ -353,6 +615,11 @@ class _RoutineEditorState extends State<RoutineEditor> {
             : '${days[widget.day - 1]} routine',
       ),
       actions: [
+        IconButton(
+          onPressed: saving ? null : adaptRoutine,
+          icon: const Icon(Icons.auto_awesome),
+          tooltip: 'Adapt routine',
+        ),
         TextButton(onPressed: saving ? null : save, child: const Text('Save')),
       ],
     ),
@@ -641,7 +908,7 @@ Future<void> plates(BuildContext context, RoutineStore store) async {
                 onChanged: (_) => compute(set),
               ),
               const SizedBox(height: 20),
-              Text(result, style: const TextStyle(color: lime)),
+              Text(result, style: TextStyle(color: context.trainingAccent)),
             ],
           ),
           actions: [

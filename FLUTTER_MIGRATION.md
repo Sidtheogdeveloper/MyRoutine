@@ -1,6 +1,6 @@
 # MyRoutine Flutter conversion
 
-The Android/iOS app lives in `flutter_app/`. The original Java app remains in `app/` as a reference; its source and original database are not deleted by the conversion.
+The Android and iOS app lives in `flutter_app/`. The original Java source remains available in Git history. Flutter still imports existing Java-era workout data on Android.
 
 ## Included
 
@@ -100,3 +100,13 @@ Validation for 2.4.0: 57 Flutter tests passed; analysis reported no issues. Four
 OpenStreetMap street maps are available from active cardio sessions and saved cardio details once GPS points exist. Routes retain segment boundaries, start/end markers and live updates while the map is open. Fit route and Latest point controls adjust the view. Visible linked attribution and a provider privacy note stay below the map. The map requests only visible tiles with an identifying MyRoutine User-Agent; the native cache honors HTTP freshness headers. There is no map prefetch/download feature. GPS recording and the offline route trace do not load tiles. If tiles fail, a message appears and the route overlay remains usable. See `MAP_PROVIDER_PLAN.md` for the approved provider/data flow.
 
 Five additional map tests use local-only tile providers to verify empty routes, no background map loading, segment gaps, controls/attribution, live updates and tile-failure handling without contacting a tile server. All 62 Flutter tests pass; analysis reports no issues. A single Android emulator map viewport successfully loaded online OpenStreetMap tiles with a synthetic route overlay and visible attribution. Android release APK: `artifacts/MyRoutine-Flutter-2.4.1.apk`; its signature was verified. iOS still needs compilation and device verification on a Mac.
+
+## Auto-pause and live cardio (2.5.0)
+
+Auto-pause defaults on and can be switched off in Cardio's Goals & audio cues. About 15 seconds of reliable stationary GPS fixes freezes active time; sustained movement resumes it. GPS stays active during automatic pauses. Manual pause stops GPS and requires explicit resume. Weak or missing GPS is not treated as stationary, and route segments do not bridge pauses. Outdoor validation remains necessary for device-specific behavior.
+
+Android now owns a location foreground-service notification with distance, active elapsed time and average pace (cycling speed for rides). Recording exposes Pause/Finish; automatic pause exposes Resume now/Pause GPS/Finish; manual pause exposes Resume/Finish. Tapping opens Cardio. Notification permission and device lock-screen settings control visibility. Actions reject stale session/state notifications. Drafts checkpoint every five seconds and recover paused after process termination.
+
+iOS includes an embedded CardioLiveActivity WidgetKit target and ActivityKit updates for lock-screen/Dynamic Island metrics on iOS 16.2+. Tapping opens Cardio for controls. Both Runner and extension need signing configuration. This source has not been compiled on macOS or tested on an iPhone.
+
+Validation: all 73 Flutter tests and six Android instrumented tests passed. Tests cover motion/jitter/poor GPS, pause boundaries, checkpoints while paused, storage failure and native notification actions/state guards. Release delivery: artifacts/MyRoutine-Flutter-2.5.0.apk.

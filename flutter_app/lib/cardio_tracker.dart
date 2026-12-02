@@ -8,6 +8,9 @@ import 'cardio_data.dart';
 import 'models.dart';
 import 'store.dart';
 import 'training_features.dart';
+import 'cardio_motion.dart';
+import 'cardio_live.dart';
+import 'cardio_steps.dart';
 
 abstract class CardioVoice {
   Future<void> speak(String text);
@@ -69,24 +72,12 @@ class PhoneCardioLocation implements CardioLocation {
             // Use Android's location manager without a Google location-settings dialog.
             forceLocationManager: true,
             accuracy: LocationAccuracy.bestForNavigation,
-            distanceFilter: 3,
+            distanceFilter: 0,
             intervalDuration: const Duration(seconds: 2),
-            foregroundNotificationConfig: const ForegroundNotificationConfig(
-              notificationChannelName: 'Cardio GPS tracking',
-              notificationIcon: AndroidResource(
-                name: 'ic_launcher_monochrome',
-                defType: 'drawable',
-              ),
-              setOngoing: true,
-              notificationTitle: 'MyRoutine · Cardio recording',
-              notificationText:
-                  'Your route is being recorded. Tap to open MyRoutine.',
-              enableWakeLock: true,
-            ),
           )
         : AppleSettings(
             accuracy: LocationAccuracy.bestForNavigation,
-            distanceFilter: 3,
+            distanceFilter: 0,
             activityType: ActivityType.fitness,
             pauseLocationUpdatesAutomatically: false,
             showBackgroundLocationIndicator: true,
@@ -98,6 +89,8 @@ class PhoneCardioLocation implements CardioLocation {
         'lon': p.longitude,
         'accuracy': p.accuracy,
         'time': p.timestamp.millisecondsSinceEpoch,
+        'speed': p.speed,
+        'speedAccuracy': p.speedAccuracy,
       },
     );
   }
@@ -108,16 +101,113 @@ class CardioTracker extends ChangeNotifier {
     this.store, {
     CardioLocation? location,
     CardioVoice? voice,
+    CardioLive? live,
+    CardioSteps? steps,
+    this.onOpen,
     DateTime Function()? now,
   }) : location = location ?? PhoneCardioLocation(),
        voice = voice ?? PhoneCardioVoice(),
+       live = live ?? PhoneCardioLive(),
+       steps = steps ?? PhoneCardioSteps(),
        now = now ?? DateTime.now {
     _restore();
     store.addListener(_storeChanged);
+    _actions = this.live.actions.listen(
+      _handleAction,
+      onError: (Object _) {
+        liveWarning = 'Notification controls are unavailable. Open Cardio to control recording.';
+        _changed();
+      },
+    );
+    unawaited(_clearLive());
   }
   final RoutineStore store;
   final CardioLocation location;
   final CardioVoice voice;
+  final CardioLive live;
+  final CardioSteps steps;
+  CardioTrack? _stepTrack;
+  int _stepsBeforeSegment = 0;
+  int _stepGeneration = 0;
+  bool _readingSteps = false;
+  bool stepCountingUnavailable = false;
+  final VoidCallback? onOpen;
+  final motion = CardioMotion();
+  StreamSubscription<Json>? _actions;
+  Future<void> _liveWrites = Future.value();
+  bool autoPaused = false;
+  DateTime? _autoPauseStarted;
+  bool get autoPauseEnabled => preferences['autoPause'] != false;
+  String? liveWarning;
+  String get phase => !running
+      ? 'paused'
+      : autoPaused
+      ? 'autoPaused'
+      : 'recording';
+  String get sessionKey => '${track?.data['startedAt'] ?? ''}';
+  Future<void> _publishLive({bool start = false}) {
+    if (track == null) return Future.value();
+    final key = sessionKey;
+    final state = <String, dynamic>{
+      'sessionKey': key,
+      'activity': track!.activity,
+      'phase': phase,
+      'elapsedMillis': elapsedMillis,
+      'distanceMeters': track!.meters,
+      'updatedAt': now().millisecondsSinceEpoch,
+      'monitoring': running,
+    };
+    final next = _liveWrites.catchError((Object _) {}).then((_) async {
+      if (_disposed || sessionKey != key) return;
+      try {
+        final visible = await live.publish(state, start: start);
+        liveWarning = visible ? null : 'Enable notifications or Live Activities in device settings to see live cardio stats.';
+      } catch (e) {
+        liveWarning = 'Live cardio display is unavailable: $e';
+        if (start) rethrow;
+      }
+    });
+    _liveWrites = next;
+    return next;
+  }
+
+  Future<void> _clearLive() {
+    final next = _liveWrites.catchError((Object _) {}).then((_) async {
+      try {
+        await live.clear();
+      } catch (_) {}
+    });
+    _liveWrites = next;
+    return next;
+  }
+
+  Future<void> _handleAction(Json event) async {
+    if (_disposed) return;
+    if (event['action'] == 'open') {
+      onOpen?.call();
+      return;
+    }
+    if (busy ||
+        track == null ||
+        event['sessionKey'] != sessionKey ||
+        event['phase'] != phase) {
+      return;
+    }
+    switch (event['action']) {
+      case 'pause':
+        await pause();
+      case 'resume':
+        onOpen?.call();
+        if (autoPaused) {
+          await resumeAutoPause();
+        } else {
+          await startOrResume();
+        }
+      case 'finish':
+        await finish();
+    }
+  }
+
   final DateTime Function() now;
   CardioTrack? track;
   String selectedActivity = 'Running';
@@ -134,7 +224,10 @@ class CardioTracker extends ChangeNotifier {
       track!.data.addAll(value);
       track!.data['goalDistanceAnnounced'] = false;
       track!.data['goalTimeAnnounced'] = false;
+      if (!autoPauseEnabled && autoPaused) await resumeAutoPause();
+      motion.reset();
       await _persist();
+      await _publishLive();
     }
     if (value['audioCues'] != true) {
       try {
@@ -155,7 +248,7 @@ class CardioTracker extends ChangeNotifier {
   }
 
   void _cues() {
-    if (!running || track == null) return;
+    if (!running || autoPaused || track == null) return;
     final d = track!.data, messages = <String>[];
     final km = (track!.meters / 1000).floor(), five = elapsedMillis ~/ 300000;
     if (km > integer(d['lastCueKm']) || five > integer(d['lastCueFiveMin'])) {
@@ -191,7 +284,7 @@ class CardioTracker extends ChangeNotifier {
   String gpsStatus = 'Ready when you are';
   bool busy = false, running = false, _disposed = false, _saving = false;
   final Stopwatch _clock = Stopwatch();
-  int _baseMillis = 0, _lastWrite = 0, _recordingSince = 0;
+  int _baseMillis = 0, _checkpointTicks = 0, _recordingSince = 0;
   int? _lastFix;
   Timer? _ticker;
   StreamSubscription<Json>? _positions;
@@ -237,10 +330,26 @@ class CardioTracker extends ChangeNotifier {
       track!.breakSegment();
       await _persist();
       if (_disposed) return;
+      final currentTrack = track!;
+      final onFoot = currentTrack.activity != 'Cycling';
+      final canCountSteps = onFoot && await steps.start();
+      stepCountingUnavailable = onFoot && !canCountSteps;
+      if (canCountSteps) {
+        if (_disposed) {
+          await steps.stop();
+          return;
+        }
+        _stepTrack = currentTrack;
+        _stepsBeforeSegment = integer(currentTrack.data['steps']);
+      }
+      if (_disposed) return;
       _recordingSince = now().millisecondsSinceEpoch;
       _lastFix = null;
       running = true;
+      autoPaused = false;
+      motion.reset();
       _clock.start();
+      await _publishLive(start: true);
       gpsStatus = 'Finding GPS · head outdoors';
       _positions = location
           .positions(track!.activity)
@@ -254,6 +363,7 @@ class CardioTracker extends ChangeNotifier {
             },
           );
       _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+        unawaited(_readSteps());
         _cues();
         if (elapsedMillis >= 86400000) {
           unawaited(
@@ -263,10 +373,13 @@ class CardioTracker extends ChangeNotifier {
         }
         if (now().millisecondsSinceEpoch - (_lastFix ?? _recordingSince) >
             15000) {
-          gpsStatus = 'Weak GPS · distance waiting for a reliable fix';
+          gpsStatus = autoPaused
+              ? 'Auto-paused · GPS weak; waiting for movement'
+              : 'Weak GPS · distance waiting for a reliable fix';
         }
-        if (_clock.elapsedMilliseconds - _lastWrite >= 5000 && !_saving) {
-          _lastWrite = _clock.elapsedMilliseconds;
+        _checkpointTicks++;
+        if (_checkpointTicks >= 5 && !_saving) {
+          _checkpointTicks = 0;
           unawaited(_checkpoint());
         }
         _changed();
@@ -274,6 +387,7 @@ class CardioTracker extends ChangeNotifier {
     } catch (e) {
       if (running) await _stop();
       error = '$e'.replaceFirst('Bad state: ', '');
+      await _publishLive();
     } finally {
       busy = false;
       _changed();
@@ -287,6 +401,30 @@ class CardioTracker extends ChangeNotifier {
     if (time < _recordingSince ||
         time > current + 5000 ||
         current - time > 15000) {
+      return;
+    }
+    if (autoPauseEnabled) {
+      final change = motion.observe(fix, track!.activity, paused: autoPaused);
+      if (change == MotionChange.pause) {
+        _freezeClock();
+        autoPaused = true;
+        _autoPauseStarted = now();
+        track!.breakSegment();
+        track!.data['autoPauseCount'] =
+            integer(track!.data['autoPauseCount']) + 1;
+        gpsStatus = 'Auto-paused · move to resume';
+        unawaited(_checkpoint());
+        _changed();
+        return;
+      }
+      if (change == MotionChange.resume) {
+        _resumeMotion();
+      }
+    }
+    if (autoPaused) {
+      if (validFix(fix) && number(fix['accuracy']) <= 20) _lastFix = current;
+      gpsStatus = 'Auto-paused · move to resume';
+      _changed();
       return;
     }
     final accepted = track!.addFix({...fix, 'elapsedMillis': elapsedMillis});
@@ -312,9 +450,11 @@ class CardioTracker extends ChangeNotifier {
     _saving = true;
     try {
       await _persist();
+      await _publishLive();
     } catch (e) {
       await _stop();
       error = 'Recording paused because progress could not be saved: $e';
+      await _publishLive();
       _changed();
     } finally {
       _saving = false;
@@ -323,23 +463,99 @@ class CardioTracker extends ChangeNotifier {
 
   Future<void> _persist() async {
     if (track == null) return;
+    _captureAutoPausedTime();
     track!.data['elapsedMillis'] = elapsedMillis;
     await store.update('cardioDraft', copyJson(track!.data));
   }
 
   Future<void> _stop() async {
+    _captureAutoPausedTime();
+    _autoPauseStarted = null;
     running = false;
+    autoPaused = false;
+    motion.reset();
     gpsStatus = 'Paused · GPS stopped';
-    _clock.stop();
-    _baseMillis = elapsedMillis;
-    _clock.reset();
-    _lastWrite = 0;
+    _freezeClock();
+    _checkpointTicks = 0;
     _ticker?.cancel();
     final subscription = _positions;
     _positions = null;
+    final stepTrack = _stepTrack;
+    _stepTrack = null;
+    _stepGeneration++;
+    final finalSteps = stepTrack == null ? null : steps.stop();
     await subscription?.cancel();
+    if (stepTrack != null) _saveSteps(stepTrack, await finalSteps);
     unawaited(voice.stop().catchError((Object _) {}));
     track?.breakSegment();
+  }
+
+  Future<void> _readSteps() async {
+    final stepTrack = _stepTrack;
+    if (_readingSteps || stepTrack == null || stepCountingUnavailable) return;
+    final generation = _stepGeneration;
+    _readingSteps = true;
+    try {
+      final count = await steps.read();
+      if (_stepGeneration == generation && running) {
+        if (count == -1) {
+          stepCountingUnavailable = true;
+          _changed();
+        } else {
+          _saveSteps(stepTrack, count);
+        }
+      }
+    } finally {
+      _readingSteps = false;
+    }
+  }
+
+  void _saveSteps(CardioTrack currentTrack, int? segmentSteps) {
+    if (segmentSteps == null || segmentSteps < 0) return;
+    final total = (_stepsBeforeSegment + segmentSteps).clamp(0, 1000000);
+    if (total >= integer(currentTrack.data['steps'])) {
+      currentTrack.data['steps'] = total;
+    }
+  }
+
+  void _freezeClock() {
+    _clock.stop();
+    _baseMillis = elapsedMillis;
+    _clock.reset();
+    _checkpointTicks = 0;
+  }
+
+  void _resumeMotion() {
+    _captureAutoPausedTime();
+    _autoPauseStarted = null;
+    autoPaused = false;
+    motion.reset();
+    track?.breakSegment();
+    _clock.start();
+    gpsStatus = 'GPS connected · recording resumed';
+    unawaited(_publishLive());
+  }
+
+  void _captureAutoPausedTime() {
+    final started = _autoPauseStarted;
+    final currentTrack = track;
+    if (started == null || currentTrack == null) return;
+    final timestamp = now();
+    if (timestamp.isBefore(started)) return;
+    _autoPauseStarted = timestamp;
+    // Old tracks with auto-pauses have no reliable duration to build on.
+    if (!currentTrack.data.containsKey('autoPausedMillis')) return;
+    currentTrack.data['autoPausedMillis'] =
+        (integer(currentTrack.data['autoPausedMillis']) +
+                timestamp.difference(started).inMilliseconds)
+            .clamp(0, 86400000);
+  }
+
+  Future<void> resumeAutoPause() async {
+    if (!running || !autoPaused || busy) return;
+    _resumeMotion();
+    await _checkpoint();
+    _changed();
   }
 
   Future<void> _locationFailed(Object e) async {
@@ -348,6 +564,7 @@ class CardioTracker extends ChangeNotifier {
     error = 'GPS recording paused: $e. Check location access and resume.';
     try {
       await _persist();
+      await _publishLive();
     } catch (_) {
       error = '$error Progress could not be saved.';
     }
@@ -361,6 +578,7 @@ class CardioTracker extends ChangeNotifier {
       await _stop();
       gpsStatus = 'Paused · GPS stopped';
       await _persist();
+      await _publishLive();
     } catch (e) {
       error = 'Could not save progress: $e';
     } finally {
@@ -377,10 +595,12 @@ class CardioTracker extends ChangeNotifier {
       await _stop();
       track!.data['elapsedMillis'] = elapsedMillis;
       final workout = await store.finishCardio(track!.data);
+      await _clearLive();
       _reset();
       return workout;
     } catch (e) {
       error = 'Could not finish: $e';
+      await _publishLive();
       return null;
     } finally {
       busy = false;
@@ -394,6 +614,7 @@ class CardioTracker extends ChangeNotifier {
     try {
       await _stop();
       await store.update('cardioDraft', null);
+      await _clearLive();
       _reset();
     } catch (e) {
       error = 'Could not discard: $e';
@@ -408,12 +629,18 @@ class CardioTracker extends ChangeNotifier {
     _baseMillis = 0;
     _clock.reset();
     gpsStatus = 'Ready when you are';
+    stepCountingUnavailable = false;
     error = null;
   }
 
   @override
   void dispose() {
     _disposed = true;
+    if (_stepTrack != null) unawaited(steps.stop());
+    _stepTrack = null;
+    _stepGeneration++;
+    unawaited(_actions?.cancel());
+    unawaited(_clearLive());
     unawaited(voice.stop().catchError((Object _) {}));
     store.removeListener(_storeChanged);
     _ticker?.cancel();

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="glass_launcher_background">#D2BDFF</color>
+    <style name="GlassLaunchTheme" parent="@android:style/Theme.Black.NoTitleBar">
+        <item name="android:windowBackground">#090A0F</item>
+    </style>
+    <style name="GlassNormalTheme" parent="@android:style/Theme.Black.NoTitleBar">
+        <item name="android:windowBackground">#090A0F</item>
+    </style>
+</resources>

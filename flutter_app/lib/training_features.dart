@@ -1,35 +1,45 @@
 import 'dart:math' as math;
 
 import 'models.dart';
+import 'ranked_search.dart';
 
 List<Json> workoutSearch(
   List<Json> workouts,
   String query, {
   DateTime? from,
   DateTime? through,
+  List<Json> catalog = const [],
 }) {
-  final terms = query
-      .toLowerCase()
-      .trim()
-      .split(RegExp(r'\s+'))
-      .where((s) => s.isNotEmpty);
-  return workouts.where((w) {
+  final search = RankedSearch(query);
+  final known = {for (final entry in catalog) entry['id']: entry};
+  final matches = <({Json workout, int index, int rank})>[];
+  for (final (index, w) in workouts.indexed) {
     final date = DateTime.fromMillisecondsSinceEpoch(integer(w['date']));
     final day = DateTime(date.year, date.month, date.day);
     if (from != null &&
         day.isBefore(DateTime(from.year, from.month, from.day))) {
-      return false;
+      continue;
     }
     if (through != null &&
         day.isAfter(DateTime(through.year, through.month, through.day))) {
-      return false;
+      continue;
     }
-    final text =
-        '${w['name']} ${w['notes'] ?? ''} ${dateKey(date)} ${dateLabel(integer(w['date']))} '
-                '${rows(w['entries']).map((e) => '${e['name']} ${e['notes'] ?? ''}').join(' ')}'
-            .toLowerCase();
-    return terms.every(text.contains);
-  }).toList();
+    final details = [
+      w['notes'],
+      dateKey(date),
+      dateLabel(integer(w['date'])),
+      if (w['cardio'] case final Json cardio) cardio['activity'],
+      for (final entry in rows(w['entries']))
+        exerciseSearchText(entry, known[entry['id']]),
+    ].whereType<String>().join(' ');
+    final rank = search.score('${w['name'] ?? ''}', details);
+    if (rank > 0) matches.add((workout: w, index: index, rank: rank));
+  }
+  matches.sort((a, b) {
+    final rank = b.rank.compareTo(a.rank);
+    return rank == 0 ? a.index.compareTo(b.index) : rank;
+  });
+  return matches.map((item) => item.workout).toList();
 }
 
 List<Json> cardioSamples(Json cardio) {
@@ -218,5 +228,8 @@ void validateCardioPreferences(dynamic raw) {
   }
   if (raw['audioCues'] != null && raw['audioCues'] is! bool) {
     throw const FormatException('Invalid audio preference.');
+  }
+  if (raw['autoPause'] != null && raw['autoPause'] is! bool) {
+    throw const FormatException('Invalid auto-pause preference.');
   }
 }

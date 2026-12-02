@@ -2,7 +2,7 @@ import 'models.dart';
 import 'cardio_data.dart';
 import 'training_features.dart';
 
-void validateBackupData(Json data) {
+void validateBackupData(Json data, {bool includeDrafts = true}) {
   validateTrainingSettings(data);
   bool date(dynamic value) =>
       value is num && value.isFinite && value >= 0 && value <= 8640000000000000;
@@ -13,7 +13,8 @@ void validateBackupData(Json data) {
         (w['notes'] != null && w['notes'] is! String)) {
       throw const FormatException('Invalid workout details.');
     }
-    validateEntries(w['entries'], saved: !draft);
+    // Earlier versions could save isometric sets without recording a duration.
+    validateEntries(w['entries'], saved: !draft, allowUnrecordedHold: !draft);
     if (!draft &&
         (w['duration'] is! num ||
             number(w['duration']) < 0 ||
@@ -31,7 +32,9 @@ void validateBackupData(Json data) {
   }
 
   final ids = <int>{};
-  if (data['cardioDraft'] != null) validateCardio(data['cardioDraft']);
+  if (includeDrafts && data['cardioDraft'] != null) {
+    validateCardio(data['cardioDraft']);
+  }
   for (final w in rows(data['workouts'])) {
     if (w['id'] is! num || !ids.add(integer(w['id']))) {
       throw const FormatException('Invalid or duplicate workout ID.');
@@ -49,12 +52,32 @@ void validateBackupData(Json data) {
     }
     validateEntries(routine['entries']);
   }
-  if (data['draft'] != null) {
+  if (includeDrafts && data['draft'] != null) {
     if (data['draft'] is! Map) throw const FormatException('Invalid draft.');
     session(Map<String, dynamic>.from(data['draft']), draft: true);
   }
   if (data['templates'] != null && data['templates'] is! List) {
     throw const FormatException('Invalid templates.');
+  }
+  final collections = data['templateCollections'];
+  if (collections != null) {
+    if (collections is! List || collections.length > 100) {
+      throw const FormatException('Invalid template collections.');
+    }
+    final collectionIds = <String>{};
+    for (final item in collections) {
+      if (item is! Map ||
+          item['id'] is! String ||
+          (item['id'] as String).isEmpty ||
+          !collectionIds.add(item['id'] as String) ||
+          item['name'] is! String ||
+          (item['name'] as String).trim().isEmpty ||
+          (item['name'] as String).length > 60 ||
+          item['templates'] is! List ||
+          (item['templates'] as List).any((id) => id is! int)) {
+        throw const FormatException('Invalid template collection.');
+      }
+    }
   }
   final templates = <int>{};
   for (final t in rows(data['templates'])) {

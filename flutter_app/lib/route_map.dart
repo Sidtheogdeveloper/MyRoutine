@@ -190,9 +190,9 @@ class _RouteMapScreenState extends State<RouteMapScreen> {
                             point: coordinates.first,
                             width: 24,
                             height: 24,
-                            child: const Icon(
+                            child: Icon(
                               Icons.circle,
-                              color: purple,
+                              color: context.insightAccent,
                               size: 22,
                             ),
                           ),
@@ -221,10 +221,10 @@ class _RouteMapScreenState extends State<RouteMapScreen> {
                     onPressed: attribution,
                     child: const Text('© OpenStreetMap contributors'),
                   ),
-                  const Text(
+                  Text(
                     'Online map tiles share your IP address and viewed area with OpenStreetMap. Return to Cardio for the offline route trace.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 11, color: Colors.white60),
+                    style: TextStyle(fontSize: 11, color: context.subtle),
                   ),
                 ],
               ),

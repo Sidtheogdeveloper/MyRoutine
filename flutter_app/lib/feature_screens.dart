@@ -4,7 +4,6 @@ import 'package:geolocator/geolocator.dart';
 import 'models.dart';
 import 'store.dart';
 import 'theme.dart';
-import 'duration_fields.dart';
 import 'training_features.dart';
 
 class WorkoutSearchScreen extends StatefulWidget {
@@ -12,9 +11,11 @@ class WorkoutSearchScreen extends StatefulWidget {
     super.key,
     required this.store,
     required this.open,
+    this.journal = false,
   });
   final RoutineStore store;
   final Future<void> Function(Json) open;
+  final bool journal;
   @override
   State<WorkoutSearchScreen> createState() => _WorkoutSearchScreenState();
 }
@@ -24,7 +25,9 @@ class _WorkoutSearchScreenState extends State<WorkoutSearchScreen> {
   DateTimeRange? range;
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Search workouts')),
+    appBar: AppBar(
+      title: Text(widget.journal ? 'Workout journal' : 'Search workouts'),
+    ),
     body: ListenableBuilder(
       listenable: widget.store,
       builder: (context, _) {
@@ -33,13 +36,14 @@ class _WorkoutSearchScreenState extends State<WorkoutSearchScreen> {
           query,
           from: range?.start,
           through: range?.end,
+          catalog: widget.store.catalog,
         );
         return Column(
           children: [
             Padding(
               padding: const EdgeInsets.all(16),
               child: TextField(
-                autofocus: true,
+                autofocus: !widget.journal,
                 decoration: const InputDecoration(
                   prefixIcon: Icon(Icons.search),
                   labelText: 'Exercise, routine, date or notes',
@@ -90,7 +94,7 @@ class _WorkoutSearchScreenState extends State<WorkoutSearchScreen> {
                             w['cardio'] != null
                                 ? Icons.directions_run
                                 : Icons.fitness_center,
-                            color: lime,
+                            color: context.trainingAccent,
                           ),
                           title: Text('${w['name']}'),
                           subtitle: Text(
@@ -110,66 +114,6 @@ class _WorkoutSearchScreenState extends State<WorkoutSearchScreen> {
       },
     ),
   );
-}
-
-class PersonalBestsPanel extends StatelessWidget {
-  const PersonalBestsPanel({
-    super.key,
-    required this.workouts,
-    required this.open,
-  });
-  final List<Json> workouts;
-  final Future<void> Function(Json) open;
-  @override
-  Widget build(BuildContext context) {
-    final records = personalBests(workouts);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Section('Personal bests'),
-        const Text(
-          'Fastest GPS 5 km, longest ride, plank holds and rep records. Warm-up sets are excluded.',
-          style: TextStyle(color: Colors.white60),
-        ),
-        if (records.isEmpty)
-          const Panel(
-            child: Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('Your records will appear as you log sessions.'),
-            ),
-          ),
-        for (final r in records)
-          Panel(
-            child: ListTile(
-              leading: const Icon(Icons.emoji_events_outlined, color: lime),
-              title: Text('${r['title']}'),
-              subtitle: Text(
-                '${dateLabel(integer(r['workout']['date']))} · ${r['workout']['name']}',
-              ),
-              trailing: Text(
-                switch (r['kind']) {
-                  'time' => friendlyDuration(integer(r['value']) ~/ 1000),
-                  'seconds' => friendlyDuration(integer(r['value'])),
-                  'distance' =>
-                    '${(number(r['value']) / 1000).toStringAsFixed(2)} km',
-                  _ => '${integer(r['value'])} reps',
-                },
-                style: const TextStyle(
-                  color: lime,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              onTap: () => open(Map<String, dynamic>.from(r['workout'])),
-            ),
-          ),
-        if (records.any((r) => r['kind'] == 'time'))
-          const Text(
-            '5 km records use the fastest measured window of a GPS run, excluding manual pauses.',
-            style: TextStyle(fontSize: 12, color: Colors.white54),
-          ),
-      ],
-    );
-  }
 }
 
 class ReminderScreen extends StatefulWidget {
@@ -256,11 +200,12 @@ class _ReminderScreenState extends State<ReminderScreen> {
               ],
             ),
           ),
-        if (error != null) Text(error!, style: const TextStyle(color: orange)),
+        if (error != null)
+          Text(error!, style: TextStyle(color: context.cautionAccent)),
         if (widget.store.reminderWarning != null)
           Text(
             widget.store.reminderWarning!,
-            style: const TextStyle(color: orange),
+            style: TextStyle(color: context.cautionAccent),
           ),
         FilledButton(
           onPressed: saving
@@ -288,9 +233,9 @@ class _ReminderScreenState extends State<ReminderScreen> {
           onPressed: Geolocator.openAppSettings,
           child: const Text('Notification settings'),
         ),
-        const Text(
+        Text(
           'Reminders repeat weekly in your device’s local time. Android battery-saving settings may delay delivery.',
-          style: TextStyle(color: Colors.white54, fontSize: 12),
+          style: TextStyle(color: context.subtle, fontSize: 12),
         ),
       ],
     ),

@@ -161,11 +161,11 @@ class EntryOptions extends StatelessWidget {
           ),
         ),
       if (entry['superset'] != null && entry['superset'] != '')
-        const Padding(
+        Padding(
           padding: EdgeInsets.only(top: 8),
           child: Text(
             'Complete each exercise in the group before resting.',
-            style: TextStyle(color: purple, fontSize: 12),
+            style: TextStyle(color: context.insightAccent, fontSize: 12),
           ),
         ),
     ],

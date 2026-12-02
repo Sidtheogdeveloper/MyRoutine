@@ -173,12 +173,219 @@ void main() {
     await tester.pump();
     expect(find.text('Skip'), findsOneWidget);
     final original = tester.getCenter(find.text('+30s'));
-    await tester.drag(find.byType(ListView), const Offset(0, -500));
+    await tester.drag(find.byType(ReorderableListView), const Offset(0, -500));
     await tester.pump();
     expect(tester.getCenter(find.text('+30s')), original);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
     await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets(
+    'One exercise opens at a time and edited field text survives switching',
+    (tester) async {
+      final store = UiStore();
+      store.data['draft'] = {
+        'name': 'Push day',
+        'date': DateTime.now().millisecondsSinceEpoch,
+        'entries': [
+          exercise()..['sets'] = [newSet(weight: 57, reps: 8)],
+          exercise()
+            ..['id'] = 2
+            ..['name'] = 'Incline Press'
+            ..['sets'] = [newSet(weight: 30, reps: 10)],
+        ],
+      };
+      await tester.binding.setSurfaceSize(const Size(390, 850));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: routineTheme(),
+          home: WorkoutScreen(store: store),
+        ),
+      );
+      expect(find.byType(TextFormField), findsNWidgets(2));
+      await tester.enterText(find.byType(TextFormField).first, '62.50');
+      await tester.pump();
+      await tester.ensureVisible(find.text('Incline Press'));
+      await tester.tap(find.text('Incline Press'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TextFormField), findsNWidgets(2));
+      expect(find.text('62.50'), findsNothing);
+      expect(find.text('0/1 sets complete · Strength'), findsOneWidget);
+      await tester.ensureVisible(find.text('Barbell Bench Press'));
+      await tester.tap(find.text('Barbell Bench Press'));
+      await tester.pumpAndSettle();
+      expect(find.text('62.50'), findsOneWidget);
+      expect(store.draft!['entries'][0]['sets'][0]['weight'], 62.5);
+      expect(find.byTooltip('Reorder Barbell Bench Press'), findsOneWidget);
+      expect(find.byTooltip('Reorder Incline Press'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.binding.setSurfaceSize(null);
+    },
+  );
+
+  testWidgets('Finish reopens a collapsed exercise with invalid input', (
+    tester,
+  ) async {
+    final store = UiStore();
+    store.data['draft'] = {
+      'name': 'Push day',
+      'date': DateTime.now().millisecondsSinceEpoch,
+      'entries': [
+        exercise()..['sets'] = [newSet(weight: 57, reps: 8)],
+        exercise()
+          ..['id'] = 2
+          ..['name'] = 'Incline Press'
+          ..['sets'] = [newSet(weight: 30, reps: 10)],
+      ],
+    };
+    await tester.binding.setSurfaceSize(const Size(390, 850));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: routineTheme(),
+        home: WorkoutScreen(store: store),
+      ),
+    );
+    await tester.enterText(find.byType(TextFormField).first, 'invalid');
+    await tester.ensureVisible(find.text('Incline Press'));
+    await tester.tap(find.text('Incline Press'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Finish'));
+    await tester.pumpAndSettle();
+    expect(find.text('invalid'), findsOneWidget);
+    expect(find.text('Invalid'), findsOneWidget);
+    expect(find.text('Check the highlighted inputs.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets(
+    'Superset completion opens the next exercise without starting rest',
+    (tester) async {
+      final store = UiStore();
+      store.data['draft'] = {
+        'name': 'Superset session',
+        'date': DateTime.now().millisecondsSinceEpoch,
+        'entries': [
+          exercise()
+            ..['superset'] = 'A'
+            ..['sets'] = [newSet(weight: 57, reps: 8)],
+          exercise()
+            ..['id'] = 2
+            ..['name'] = 'Incline Press'
+            ..['superset'] = 'A'
+            ..['sets'] = [newSet(weight: 30, reps: 10)],
+        ],
+      };
+      await tester.binding.setSurfaceSize(const Size(390, 850));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: routineTheme(),
+          home: WorkoutScreen(store: store),
+        ),
+      );
+      await tester.tap(find.byTooltip('Complete set 1'));
+      await tester.pumpAndSettle();
+      expect(find.text('Next in superset: Incline Press'), findsOneWidget);
+      expect(find.text('1/1 sets complete · Strength'), findsOneWidget);
+      expect(
+        tester
+            .widget<TextFormField>(find.byType(TextFormField).first)
+            .controller!
+            .text,
+        '30',
+      );
+      expect(integer(store.draft!['rest']), 0);
+      await tester.pumpWidget(const SizedBox());
+      await tester.binding.setSurfaceSize(null);
+    },
+  );
+
+  testWidgets('Switching exercises preserves a running timed hold', (
+    tester,
+  ) async {
+    final store = UiStore();
+    store.data['draft'] = {
+      'name': 'Core session',
+      'date': DateTime.now().millisecondsSinceEpoch,
+      'entries': [
+        exercise(mode: 'Timed')
+          ..['name'] = 'Plank'
+          ..['sets'] = [
+            newSet(reps: 0)
+              ..['holdStartedAt'] = DateTime.now()
+                  .subtract(const Duration(seconds: 3))
+                  .millisecondsSinceEpoch,
+          ],
+        exercise()
+          ..['id'] = 2
+          ..['name'] = 'Incline Press'
+          ..['sets'] = [newSet(weight: 30, reps: 10)],
+      ],
+    };
+    await tester.binding.setSurfaceSize(const Size(390, 850));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: routineTheme(),
+        home: WorkoutScreen(store: store),
+      ),
+    );
+    final started = store.draft!['entries'][0]['sets'][0]['holdStartedAt'];
+    expect(integer(started), greaterThan(0));
+    expect(find.byIcon(Icons.timer), findsOneWidget);
+    await tester.ensureVisible(find.text('Incline Press'));
+    await tester.tap(find.text('Incline Press'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.timer), findsNothing);
+    await tester.ensureVisible(find.text('Plank'));
+    await tester.tap(find.text('Plank'));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.timer), findsOneWidget);
+    expect(store.draft!['entries'][0]['sets'][0]['holdStartedAt'], started);
+    await tester.pumpWidget(const SizedBox());
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('Dragging an exercise saves its new order and keeps its sets', (
+    tester,
+  ) async {
+    final store = UiStore();
+    store.data['draft'] = {
+      'name': 'Push day',
+      'date': DateTime.now().millisecondsSinceEpoch,
+      'entries': [
+        exercise()..['sets'] = [newSet(weight: 62.5, reps: 8)],
+        exercise()
+          ..['id'] = 2
+          ..['name'] = 'Incline Press'
+          ..['sets'] = [newSet(weight: 30, reps: 10)],
+      ],
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: routineTheme(),
+        home: WorkoutScreen(store: store),
+      ),
+    );
+    final first = find.byTooltip('Reorder Barbell Bench Press');
+    final second = find.byTooltip('Reorder Incline Press');
+    await tester.enterText(find.byType(TextFormField).first, '64.50');
+    await tester.pump();
+    final gesture = await tester.startGesture(tester.getCenter(second));
+    await gesture.moveBy(const Offset(0, -24));
+    await tester.pump();
+    await gesture.moveTo(tester.getCenter(first) + const Offset(0, 15));
+    await tester.pumpAndSettle();
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    final saved = rows(store.draft!['entries']);
+    expect(saved.map((entry) => entry['id']), [2, 1]);
+    expect(saved[1]['sets'][0]['weight'], 64.5);
+    expect(find.text('64.50'), findsOneWidget);
+    expect(tester.getCenter(second).dy, lessThan(tester.getCenter(first).dy));
+    await tester.pumpWidget(const SizedBox());
   });
 }

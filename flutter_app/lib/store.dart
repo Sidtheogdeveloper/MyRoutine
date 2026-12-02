@@ -7,6 +7,8 @@ import 'package:sqflite/sqflite.dart';
 import 'package:csv/csv.dart';
 
 import 'models.dart';
+import 'achievements.dart';
+import 'cloud_records.dart';
 import 'backup_validation.dart';
 import 'cardio_data.dart';
 import 'training_features.dart';
@@ -34,6 +36,7 @@ class RoutineStore extends ChangeNotifier {
     'unit': 'kg',
     'draft': null,
     'templates': [],
+    'templateCollections': [],
     'progression': {},
     'cardioDraft': null,
     'reminders': [],
@@ -41,6 +44,9 @@ class RoutineStore extends ChangeNotifier {
   };
   List<Json> exercises = [];
   Future<void> _writes = Future.value();
+  Json cloudState = {};
+  bool _featureTourPending = false;
+  bool get featureTourPending => _featureTourPending;
   String? migrationWarning;
   String? reminderWarning;
   Future<void> syncReminders() async {
@@ -99,6 +105,40 @@ class RoutineStore extends ChangeNotifier {
       ? null
       : Map<String, dynamic>.from((data['routines'] as Map)['$day']);
 
+  Future<void> moveRoutine(
+    int from,
+    int to,
+    Json source,
+    Json? destination,
+  ) async {
+    if (from == to ||
+        from < 1 ||
+        from > 7 ||
+        to < 1 ||
+        to > 7 ||
+        source['rest'] == true ||
+        (destination != null && destination['rest'] != true) ||
+        syncHash(routine(from)) != syncHash(source) ||
+        syncHash(routine(to)) != syncHash(destination)) {
+      throw StateError('The weekly plan changed.');
+    }
+    final previous = data['routines'] as Map;
+    final moved = Map<String, dynamic>.from(previous)
+      ..remove('$from')
+      ..['$to'] = source;
+    if (destination != null) moved['$from'] = destination;
+    data['routines'] = moved;
+    try {
+      await save();
+    } catch (_) {
+      if (identical(data['routines'], moved)) {
+        data['routines'] = previous;
+        notifyListeners();
+      }
+      rethrow;
+    }
+  }
+
   Future<void> load() async {
     final csv = await rootBundle.loadString('assets/exercises.csv');
     final parsed = const CsvToListConverter(shouldParseNumbers: false)
@@ -135,9 +175,14 @@ class RoutineStore extends ChangeNotifier {
     );
     final saved = await _database!.query('app_state', where: 'id = 1');
     if (saved.isNotEmpty) {
-      data.addAll(
-        Map<String, dynamic>.from(jsonDecode(saved.first['payload'] as String)),
+      final payload = Map<String, dynamic>.from(
+        jsonDecode(saved.first['payload'] as String) as Map,
       );
+      cloudState = Map<String, dynamic>.from(
+        payload.remove('_cloud') as Map? ?? {},
+      );
+      _featureTourPending = payload.remove('_featureTourPending') == true;
+      data.addAll(payload);
     } else if (Platform.isAndroid || legacyReader != null) {
       final previous = copyJson(data);
       try {
@@ -310,7 +355,11 @@ class RoutineStore extends ChangeNotifier {
       rows(data['catalog']).isNotEmpty ? rows(data['catalog']) : exercises;
   Future<void> save() {
     _unlock();
-    final payload = jsonEncode(data);
+    final payload = jsonEncode({
+      ...data,
+      '_cloud': cloudState,
+      if (_featureTourPending) '_featureTourPending': true,
+    });
     final next = _writes.catchError((Object _) {}).then((_) async {
       await _database!.insert('app_state', {
         'id': 1,
@@ -322,20 +371,44 @@ class RoutineStore extends ChangeNotifier {
     return next;
   }
 
+  Future<void> flushWrites() => _writes;
+
+  Future<void> applyCloud(Map<String, Object?> records, Json state) async {
+    final before = data, previousState = cloudState;
+    final candidate = materializeSynced(data, records);
+    // Drafts are local-only and can still be incomplete while sync runs.
+    validateBackupData(candidate, includeDrafts: false);
+    data = candidate;
+    cloudState = state;
+    try {
+      await save();
+    } catch (_) {
+      if (identical(data, candidate) && identical(cloudState, state)) {
+        data = before;
+        cloudState = previousState;
+        notifyListeners();
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> updateCloudState(Json state) async {
+    final previous = cloudState;
+    cloudState = state;
+    try {
+      await save();
+    } catch (_) {
+      if (identical(cloudState, state)) cloudState = previous;
+      rethrow;
+    }
+  }
+
   void _unlock() {
     final s = stats, unlocked = data['unlocks'] as Map;
-    final checks = {
-      'first': s.valid.isNotEmpty,
-      'ten': s.valid.length >= 10,
-      'fifty': s.valid.length >= 50,
-      'hundred': s.sets >= 100,
-      'volume': s.totalVolume >= 10000,
-      'streak': s.streak >= 4,
-    };
-    for (final e in checks.entries) {
-      if (e.value) {
+    for (final trophy in trophies(s)) {
+      if (trophy.progress >= trophy.target) {
         unlocked.putIfAbsent(
-          e.key,
+          trophy.id,
           () => DateTime.now().millisecondsSinceEpoch,
         );
       }
@@ -345,6 +418,33 @@ class RoutineStore extends ChangeNotifier {
   Future<void> update(String key, dynamic value) {
     data[key] = value;
     return save();
+  }
+
+  Future<void> saveProfile(Json profile, {bool startTour = false}) async {
+    final previous = data['profile'];
+    final wasPending = _featureTourPending;
+    if (startTour && previous == null) _featureTourPending = true;
+    try {
+      await update('profile', profile);
+    } catch (_) {
+      if (identical(data['profile'], profile)) {
+        data['profile'] = previous;
+        _featureTourPending = wasPending;
+        notifyListeners();
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> finishFeatureTour() async {
+    if (!_featureTourPending) return;
+    _featureTourPending = false;
+    try {
+      await save();
+    } catch (_) {
+      _featureTourPending = true;
+      rethrow;
+    }
   }
 
   Json entry(Json e, {int sets = 3, int reps = 8}) {

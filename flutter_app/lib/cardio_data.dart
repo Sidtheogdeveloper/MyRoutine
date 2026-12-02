@@ -22,6 +22,7 @@ class CardioTrack {
         'activity': activity,
         'startedAt': startedAt,
         'elapsedMillis': 0,
+        'autoPausedMillis': 0,
         'distanceMeters': 0.0,
         'segment': 0,
         'points': <Json>[],
@@ -96,6 +97,22 @@ void validateCardio(dynamic value) {
   if (value is! Map) throw const FormatException('Invalid GPS session.');
   final c = Map<String, dynamic>.from(value);
   validateCardioPreferences(c);
+  if (c['steps'] != null &&
+      (c['steps'] is! int ||
+          integer(c['steps']) < 0 ||
+          integer(c['steps']) > 1000000)) {
+    throw const FormatException('Invalid cardio step count.');
+  }
+  if (c['autoPauseCount'] != null &&
+      (c['autoPauseCount'] is! int || integer(c['autoPauseCount']) < 0)) {
+    throw const FormatException('Invalid auto-pause count.');
+  }
+  if (c['autoPausedMillis'] != null &&
+      (c['autoPausedMillis'] is! int ||
+          integer(c['autoPausedMillis']) < 0 ||
+          integer(c['autoPausedMillis']) > 86400000)) {
+    throw const FormatException('Invalid auto-paused time.');
+  }
   for (final key in ['lastCueKm', 'lastCueFiveMin']) {
     if (c[key] != null &&
         (c[key] is! int || integer(c[key]) < 0 || integer(c[key]) > 1000)) {

@@ -12,17 +12,38 @@ import org.json.JSONObject
 
 class RoutinePlatform(private val activity: MainActivity, private val engine: FlutterEngine) {
     fun register() {
+        CardioLiveBridge.register(activity,io.flutter.plugin.common.EventChannel(engine.dartExecutor.binaryMessenger,"com.example.myroutine/cardio_actions"))
         MethodChannel(engine.dartExecutor.binaryMessenger, "com.example.myroutine/platform").setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
+                    "cardioLive" -> {
+                        val state=JSONObject(call.arguments as Map<*,*>)
+                        CardioLiveService.publish(activity,state,call.argument<Boolean>("start") ?: false,result)
+                    }
+                    "clearCardioLive" -> { CardioLiveService.clear(activity); result.success(null) }
+                    "workoutLive" -> result.success(
+                        WorkoutLiveNotification.publish(activity, WorkoutLiveState(
+                            title = call.argument<String>("title").orEmpty(),
+                            startedAtMillis = call.argument<Number>("startedAtMillis")?.toLong() ?: 0L,
+                            elapsedSeconds = call.argument<Number>("elapsedSeconds")?.toInt() ?: 0,
+                            completedSets = call.argument<Number>("completedSets")?.toInt() ?: 0,
+                            totalSets = call.argument<Number>("totalSets")?.toInt() ?: 0,
+                            paused = call.argument<Boolean>("paused") == true,
+                        ))
+                    )
+                    "clearWorkoutLive" -> { WorkoutLiveNotification.clear(activity); result.success(null) }
                     "openMapCopyright" -> {
                         activity.startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://www.openstreetmap.org/copyright")))
                         result.success(null)
                     }
+                    "transcribeSet" -> activity.setDictation.start(result)
+                    "cancelTranscription" -> { activity.setDictation.cancel(); result.success(null) }
                     "speak" -> activity.trainingSpeech.speak(call.argument<String>("text") ?: "",result)
                     "stopSpeech" -> { activity.trainingSpeech.stop(); result.success(null) }
                     "reminders" -> { ReminderControls.save(activity,call.argument<String>("json") ?: "[]"); result.success(null) }
-                    "reminderState" -> result.success(ReminderControls.rows(activity).toString())
+                    "startCardioSteps" -> activity.cardioSteps.start(result)
+                    "readCardioSteps" -> result.success(activity.cardioSteps.count())
+                    "stopCardioSteps" -> result.success(activity.cardioSteps.stop())
                     "cardioNotifications" -> {
                         if (Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                             if(activity.cardioPermissionResult!=null){result.error("permission_busy","A notification permission request is already open.",null)}
