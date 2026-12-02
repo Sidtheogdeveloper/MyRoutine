@@ -18,3 +18,14 @@ for (const control of controls) {
     caption.textContent = control.dataset.caption;
   });
 }
+
+const community = document.querySelector('details#community');
+const communityLink = document.querySelector('a[href="#community"]');
+function openCommunityTopic() {
+  community.open = true;
+}
+communityLink.addEventListener('click', openCommunityTopic);
+window.addEventListener('hashchange', () => {
+  if (location.hash === '#community') openCommunityTopic();
+});
+if (location.hash === '#community') openCommunityTopic();
